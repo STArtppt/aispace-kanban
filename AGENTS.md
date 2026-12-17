@@ -299,6 +299,51 @@ aispace-kanban/
 老工作空间用 `python3 templates/init_workspace.py --guard-only --path <工作空间>` 补。
 **本仓新增顶层目录或文件后**,提醒用户对在用的工作空间重跑一次。它只拦 Claude Code 的写工具,主防线仍是规则本身。
 
+### 6.3 多 Agent 协作编队(herdr)
+
+开发期用 [herdr](https://herdr.dev) 在工作区 `aispace-kanban` 里跑 1 个 leader + 6 个 worker,布局与 `pentou` 工作区一致:
+
+- **`Leader` 标签页**:单窗格,主 Agent。Claude Code / Codex / Devin 均可担任,谁登录谁做总控。
+- **`Workers` 标签页**:2×2 网格,常驻四岗 —— 左上 `coder`、右上 `qa`、左下 `builder`、右下 `fixer`(上线后修用户反馈与工作空间反馈单)。
+- **`Added Workers` 标签页**:1×2 —— 左 `designer`(项目前期 / 重点需求变更期启用,平时可空着)、右 `observer`。
+
+**窗格标签 = 岗位固定名**(一律小写:`coder` / `qa` / `builder` / `fixer` / `designer` / `observer`,`herdr pane rename <窗格 ID> <岗位>`),跟窗格走、换人不丢。
+当前窗格 ID:leader `w6:p1`;coder `w6:p2` / qa `w6:p7` / builder `w6:p8` / fixer `w6:p9`;designer `w6:p3` / observer `w6:pA`(重建标签页后会变,以 `herdr pane list --workspace w6` 为准并回填)。
+**herdr 名**是派单/读屏用的句柄(`herdr agent prompt <名> "<任务>" --wait`、`herdr agent read <名>`),随 Agent 退出而清空,接替后用 `herdr agent rename <窗格 ID> <名>` 补回;herdr 识别不到的 Agent 一律按窗格 ID 寻址。
+
+| 标签页(位置) | herdr 名 | Agent · 模型 · 档位 | 职责 | 接替方案 |
+| --- | --- | --- | --- | --- |
+| Leader | `leader` | Claude Code / Codex / Devin(用户定) | 对接需求、汇报进度、派单、监视、汇总仲裁、提交 | —— |
+| Workers(左上) | `coder` | grok · grok-4.5 · high | 编码主力:新功能实现、规格内变更;按 `qa` 打回清单返工 | 同窗格换 pi(默认模型) |
+| Workers(右上) | `qa` | codex · gpt-6.2-sol · low | 代码审查(逻辑 / 写入边界 / 约定)+ 跑第 4 节闸门与回归脚本,给出「通过 / 打回」 | 同窗格换 grok · grok-4.5 · high |
+| Workers(左下) | `builder` | pi · 默认模型 | 构建与发布:`pnpm build`、组 npm 包与打包冒烟、CI、环境与依赖维护 | —— |
+| Workers(右下) | `fixer` | devin · SWE-2 Flash Max | 修复主力:用户反馈 / 工作空间反馈单 / 审查发现 → 定位根因 → 修 | 同窗格换 pi(默认模型) |
+| Added Workers(左) | `designer` | codex · gpt-6.2-sol · medium | 架构设计 + UI/UX 设计:方案文档、交互流程、设计令牌、组件规范 | —— |
+| Added Workers(右) | `observer` | grok · grok-4.5 · high | 用 ego-browser 技能做界面审查、交互验证、控制台/网络报错排查(`pnpm dev` 开 5180) | —— |
+
+启动命令(在对应窗格的 shell 里;接替 = 退出当前 Agent 后在同一窗格起下一个,窗格标签不变):
+
+```bash
+grok -m grok-4.5 --effort high                                  # coder
+codex -m gpt-6.2-sol -c 'model_reasoning_effort="low"'          # qa
+pi                                                              # builder(默认模型)
+devin --model swe-2-flash-max                                   # fixer
+codex -m gpt-6.2-sol -c 'model_reasoning_effort="medium"'       # designer
+grok -m grok-4.5 --effort high                                  # observer
+```
+
+协作规则:
+
+- **leader 是唯一的对人接口与派单方**。worker 只接 leader 的任务、只向 leader 回报,彼此不直接派单;需要别的角色配合就回报给 leader。派单首句写明对方岗位。
+- **流向**:(需要时)`designer` 出方案 → 人在规格层确认 → `coder` 实现 → `qa` 审查测试 + `observer` 界面验证 → 打回交 `coder` 返工 → 复审 → `builder` 构建发布。上线后的用户反馈与工作空间反馈单(6.2)直接交 `fixer`,修完同样过 `qa` / `observer`。琐碎改动可跳过设计环节。
+- **交接物落文件,不靠聊天记录**:方案/规格/任务进 `openspec/changes/<name>/`;回报里给出文件路径。产物同样受 6.1 脱敏红线约束。
+- **共用同一个工作树**:leader 派单时划清各自的文件范围,同一文件同一时间只有一个写入者;`src/app/lib/api.ts` 契约两侧的改动派给同一个人。禁止 `git stash` / `reset` / `checkout -- <别人的文件>` 等会波及他人改动的操作。
+- **常驻服务只有一份**:`pnpm dev` / `pnpm serve` 跑在 `5-node` 标签页,由 leader 决定何时重启;worker 不各自另起端口抢 7788 / 5180。
+- **`qa` / `observer` 只读不改产品代码**(`qa` 可新增/修改 `scripts/` 下的回归脚本);发现问题写清复现与证据后回报,由 leader 转 `coder` 或 `fixer`。不审查自己写的实现。
+- **替补同窗口换人**:任一 Worker 的 Agent 或模型受限时,在该岗位自己的窗格退出、按上表接替方案换人,不跨窗格抓人顶替;接替者在回报里注明「pi 接 coder」这类字样。
+- **不擅自 commit / push**;提交由 leader 在人确认后统一做。
+- **回报格式**:结论先行 → 改了/看了哪些文件 → 跑了什么验证命令及结果 → 未决问题。不变量(第 1 节)、交付闸门(第 4 节)与第 8 节守则对每个 worker 同样生效。
+
 ---
 
 ## 7. Skills 体系:工程平面
