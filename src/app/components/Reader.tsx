@@ -1332,8 +1332,10 @@ function ReaderBody({
   );
 
   // 「后退」、字号、搜索同在正文左上角的悬浮条里。字号与搜索同条件出现：有文字才有字可调
+  // 悬浮条（后退 / 字号 / 搜索）在时，窄屏正文顶部要给它让位，否则压住首行标题
+  const hasPreviewToolbar = Boolean(onBack || canSearch);
   const previewToolbar =
-    onBack || canSearch ? (
+    hasPreviewToolbar ? (
       <PreviewToolbar>
         {onBack ? (
           <PreviewToolButton label="后退" onClick={onBack}>
@@ -1447,7 +1449,9 @@ function ReaderBody({
               ref={mdScrollRef}
               data-reader-scroll
               className={cn(
-                'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5',
+                hasPreviewToolbar
+                  ? 'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 pt-14 pb-4 sm:px-6 sm:pb-5'
+                  : 'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5',
                 // 与目录轨同宽，加载前后布局高度/宽度稳定
                 'min-[900px]:pr-[calc(200px+0.75rem)] xl:pr-[calc(220px+0.75rem)]',
               )}
@@ -1547,7 +1551,9 @@ function ReaderBody({
                 ref={mdScrollRef}
                 data-reader-scroll
                 className={cn(
-                  'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5',
+                  hasPreviewToolbar
+                    ? 'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 pt-14 pb-4 sm:px-6 sm:pb-5'
+                    : 'h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5',
                   'min-[900px]:pr-[calc(200px+0.75rem)] xl:pr-[calc(220px+0.75rem)]',
                 )}
               >
@@ -1599,7 +1605,7 @@ function ReaderBody({
               </div>
             </div>
           ) : (
-            <ScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="px-4 py-4 sm:px-6 sm:py-5">
+            <ScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName={hasPreviewToolbar ? "px-4 pt-14 pb-4 sm:px-6 sm:pb-5" : "px-4 py-4 sm:px-6 sm:py-5"}>
               <div className="reader-font-scale" style={fontScaleStyle}>
                 <TableReader
                   ref={tableHandleRef}
@@ -1618,7 +1624,7 @@ function ReaderBody({
       ) : (
         <div ref={plainScrollRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {previewToolbar}
-        <ScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="px-4 py-4 sm:px-6 sm:py-5">
+        <ScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName={hasPreviewToolbar ? "px-4 pt-14 pb-4 sm:px-6 sm:pb-5" : "px-4 py-4 sm:px-6 sm:py-5"}>
           {mode === 'text' ? (
             <div className="reader-font-scale" style={fontScaleStyle}>
               {loading ? <p className="text-sm text-muted-foreground">读取中…</p> : null}

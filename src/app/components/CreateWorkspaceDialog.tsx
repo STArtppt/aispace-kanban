@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Folder, Loader2, Plus } from 'lucide-react';
+import { Check, Copy, Folder, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -102,12 +102,21 @@ function DirectoryField({
 }
 
 /**
- * 侧栏「新建」：一个对话框里放「新建工作空间」和「登记已有目录」。
+ * 新建入口：一个对话框里放「新建工作空间」和「登记已有目录」。
  * 模板列表来自 /api/templates；老服务没有这个接口时选择器和复制按钮都不出现，
  * 行为退回改动前（不选模板直接建）。
+ *
+ * 工作空间下拉里要先关菜单再开对话框，所以由调用方托管 open/onOpenChange。
  */
-export function CreateWorkspaceDialog({ onDone }: { onDone: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+export function CreateWorkspaceDialog({
+  onDone,
+  open,
+  onOpenChange: setOpen,
+}: {
+  onDone: (id: string) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const [tab, setTab] = useState<Tab>('create');
   const [root, setRoot] = useState('');
   const [name, setName] = useState('');
@@ -217,12 +226,7 @@ export function CreateWorkspaceDialog({ onDone }: { onDone: (id: string) => void
   };
 
   return (
-    <>
-      <Button variant="ghost" size="sm" className="justify-start" onClick={() => setOpen(true)}>
-        <Plus className="size-3.5" />
-        新建
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={setOpen}>
         <DialogPortal>
           <DialogBackdrop />
           <DialogPopup>
@@ -372,6 +376,5 @@ export function CreateWorkspaceDialog({ onDone }: { onDone: (id: string) => void
           </DialogPopup>
         </DialogPortal>
       </Dialog>
-    </>
   );
 }

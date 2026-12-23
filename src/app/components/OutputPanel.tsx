@@ -9,12 +9,15 @@ import {
   FileOutput,
   FileText,
   FolderOpen,
+  FileCheck,
   Image,
+  Lightbulb,
   ListChecks,
   ListFilter,
   MonitorPlay,
-  MoreHorizontal,
   PencilLine,
+  Scale,
+  Send,
   Star,
   StarOff,
   Table,
@@ -33,7 +36,6 @@ import {
 import { ConvertedCopyDialog } from '@/components/ConvertedCopyDialog';
 import { DocxExportDialog } from '@/components/DocxExportDialog';
 import { RenameDialog } from '@/components/RenameDialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -53,16 +55,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { ExpandableSearch } from '@/components/ExpandableSearch';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { EmptyState, HeaderIconButton, HeaderTooltip, PanelTitle, Row, RowActions, TruncatedHint, writeClipboard } from '@/components/Primitives';
+import { EmptyState, HeaderTooltip, Row, RowActions, writeClipboard } from '@/components/Primitives';
+import { PanelToolbar } from '@/components/PanelToolbar';
+import { ROOT_ACTION_BUTTON, RootActionButton, TreeRootNode } from '@/components/TreeRootNode';
 import { DirActions, FileTree, ViewModeToggle, readViewMode, type ViewMode } from '@/components/FileTree';
 import { codePreviewLanguage } from '@/components/CodeFileView';
 import { useFileManagerName, usePathSeparator } from '@/hooks/useFileManager';
 import { type IngestControl } from '@/hooks/useIngestJob';
+import { useOpenNodes } from '@/hooks/useOpenNodes';
 import { usePins } from '@/hooks/usePins';
-import { api, type FileItem, type Scan } from '@/lib/api';
+import { api, type ConvertedItem, type FileItem, type Scan } from '@/lib/api';
 import { absolutePath, datePrefix, formatRelative, markdownLink } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -93,6 +97,14 @@ type GroupKey = (typeof GROUPS)[number]['key'];
  */
 type OutputTab = GroupKey | 'converted';
 
+const OUTPUT_NODE_KEYS: readonly OutputTab[] = ['converted', ...GROUPS.map(({ key }) => key)];
+
+function groupIcon(key: GroupKey) {
+  if (key === 'analysis') return Lightbulb;
+  if (key === 'decisions') return Scale;
+  return Send;
+}
+
 const CONVERTED_HINT =
   '脚本从 input/raw/ 转出来的 markdown 与表格，给 AI 读的资料。不算产出：不建记录、不能归档、不计入产出总数。';
 
@@ -105,8 +117,9 @@ const SORTS = {
 type SortKey = keyof typeof SORTS;
 
 const OUTPUT_SORT_KEY = 'aispace-kanban:output-sort';
-/** 当前停在哪一组（含「转换产物」）：产出多了以后不想每次进来都从头翻 */
-const OUTPUT_TAB_KEY = 'aispace-kanban:output-tab';
+/** 根节点展开状态的新键；旧键只用来给默认展开项，不再写入 */
+const OUTPUT_OPEN_KEY = 'aispace-kanban:output-open';
+const OUTPUT_LEGACY_TAB_KEY = 'aispace-kanban:output-tab';
 /** 列表 / 树形是整个「产出文档」视图共用的偏好，三组一起切 */
 const OUTPUT_VIEW_KEY = 'aispace-kanban:output-view';
 
@@ -115,18 +128,12 @@ function readOutputSort(): SortKey {
   return raw === 'name' || raw === 'mtimeAsc' || raw === 'mtimeDesc' ? raw : 'name';
 }
 
-function isOutputTab(value: unknown): value is OutputTab {
-  return value === 'converted' || GROUPS.some((group) => group.key === value);
-}
-
-function readOutputTab(): OutputTab | null {
-  const raw = localStorage.getItem(OUTPUT_TAB_KEY);
-  return isOutputTab(raw) ? raw : null;
-}
-
-/** 图标选择器：正方形触发器，藏掉默认文案和下拉箭头 */
-const ICON_SELECT_TRIGGER =
-  'size-8 min-h-8 w-8 justify-center gap-0 px-0 py-0 [&_.lucide-chevron-down]:hidden';
+/** 工具行图标选择器：无边框 ghost */
+const TOOLBAR_SELECT_TRIGGER =
+  'size-7 min-h-7 w-7 justify-center gap-0 rounded-md border-0 bg-transparent px-0 py-0 shadow-none hover:bg-accent focus-visible:ring-1 [&_.lucide-chevron-down]:hidden';
+/** 根节点行上的筛选选择器：24×24 ghost */
+const ROOT_SELECT_TRIGGER =
+  'size-6 min-h-6 w-6 justify-center gap-0 rounded-md border-0 bg-transparent px-0 py-0 shadow-none hover:bg-foreground/10 focus-visible:ring-1 [&_.lucide-chevron-down]:hidden';
 
 /** 名称模糊：空格分词，每段都要在标题/文件名/路径里出现（大小写不敏感） */
 function matchOutput(item: FileItem, query: string): boolean {
@@ -174,7 +181,7 @@ function annotationLabel(item: FileItem): string {
   if (marks.inferred) parts.push(`${marks.inferred} 处推断`);
   if (marks.verbal) parts.push(`${marks.verbal} 处待确认`);
   if (marks.blank) parts.push(`${marks.blank} 处空白`);
-  return ` · ${parts.join('、')}`;
+  return parts.join('、');
 }
 
 /**
@@ -252,11 +259,23 @@ function OutputRow({
   /** 批量模式下传：点行 = 勾选 / 取消，不打开预览，行尾菜单也收起来 */
   selection?: { checked: boolean; onToggle: (item: FileItem) => void };
 }) {
+  // 副行只留元信息；完整路径进 title
+  const meta = [
+    !datePrefix(item.name) && item.mtime ? formatRelative(item.mtime) : '',
+    isPresentable(item) ? '可演示' : '',
+    item.archiveRole ? ARCHIVE_ROLE_LABEL[item.archiveRole] : item.archived ? '已归档' : '',
+    annotationLabel(item),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <Row
       indent={indent}
+      title={item.path}
       onClick={() => (selection ? selection.onToggle(item) : onOpen(item))}
       active={selection ? selection.checked : openPath === item.path}
+      className={cn(!meta && 'py-1.5')}
     >
       {/* 行本身是 <button>，不能再套 <input>：勾选框只是个画出来的方块，状态靠 aria-checked 报 */}
       {selection ? (
@@ -274,33 +293,13 @@ function OutputRow({
       ) : null}
       <KindIcon item={item} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span className="truncate text-sm">{item.title || item.name}</span>
           {pinned ? (
             <Star className="size-3.5 shrink-0 fill-current text-muted-foreground" />
           ) : null}
-          {isPresentable(item) ? (
-            <Badge variant="muted" className="shrink-0 text-[10px]">
-              可演示
-            </Badge>
-          ) : null}
-          {/* 中性灰，不用 orange：归档是正常流转，不是需要注意的缺口 */}
-          {item.archiveRole ? (
-            <Badge variant="muted" className="shrink-0 text-[10px]">
-              {ARCHIVE_ROLE_LABEL[item.archiveRole]}
-            </Badge>
-          ) : item.archived ? (
-            <Badge variant="muted" className="shrink-0 text-[10px]">
-              已归档
-            </Badge>
-          ) : null}
         </span>
-        {/* 文档自身的相对路径，方便直接喂给 AI / 命令行 */}
-        <span className="truncate text-xs text-muted-foreground" title={item.path}>
-          {item.path}
-          {datePrefix(item.name) ? '' : ` · ${formatRelative(item.mtime)}`}
-          {annotationLabel(item)}
-        </span>
+        {meta ? <span className="truncate text-xs text-muted-foreground">{meta}</span> : null}
       </div>
       {selection ? null : (
         <RowActions
@@ -364,7 +363,6 @@ function OutputRow({
 
 function OutputGroup({
   title,
-  hint,
   dir,
   files,
   total,
@@ -388,7 +386,6 @@ function OutputGroup({
   onToggleSelect,
 }: {
   title: string;
-  hint: string;
   dir: GroupKey;
   /** 已按收藏置顶 + 搜索过滤 + 排序 */
   files: FileItem[];
@@ -452,7 +449,7 @@ function OutputGroup({
         renderFile={(item, indent) => <OutputRow {...rowProps(item)} indent={indent} />}
       />
     ) : (
-      <div className="overflow-hidden rounded-lg border border-border">
+      <div className="flex min-w-0 flex-col gap-0.5">
         {items.map((item) => (
           <OutputRow key={item.path} {...rowProps(item)} />
         ))}
@@ -460,18 +457,7 @@ function OutputGroup({
     );
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <TruncatedHint
-        text={
-          searching
-            ? files.length
-              ? `匹配 ${files.length} 项`
-              : archivedFiles.length
-                ? '主列表里没有匹配的，命中都在已归档里'
-                : `没有匹配的${title}`
-            : hint
-        }
-      />
+    <div className="flex min-w-0 flex-col gap-1">
       {files.length ? (
         renderItems(files, `output/${dir}/`)
       ) : searching && archivedFiles.length ? null : total ? (
@@ -489,12 +475,12 @@ function OutputGroup({
             type="button"
             onClick={() => setShowArchived((open) => !open)}
             aria-expanded={archivedOpen}
-            className="flex min-w-0 items-center gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+            className="mt-1 flex min-w-0 items-center gap-1.5 rounded-md py-[5px] pr-2 pl-[50px] text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', archivedOpen && 'rotate-90')} />
             <Archive className="size-3.5 shrink-0" />
             <span className="shrink-0">
-              已归档 {searching ? `· 匹配 ${archivedFiles.filter((f) => !f.archiveRole).length}` : archivedTotal}
+              已归档 {searching ? `· 匹配 ${archivedFiles.length}` : archivedTotal}
             </span>
             <span className="truncate">· output/{dir}/一次归档/，仍可搜索和预览</span>
           </button>
@@ -557,11 +543,13 @@ export function OutputPanel({
   const [sortKey, setSortKey] = useState<SortKey>(readOutputSort);
   const [viewMode, setViewMode] = useState<ViewMode>(() => readViewMode(OUTPUT_VIEW_KEY));
   const [query, setQuery] = useState('');
-  // 没存过偏好时停在第一组有东西的，省得一进来就看空态
-  const [tab, setTab] = useState<OutputTab>(
-    () => readOutputTab() || GROUPS.find(({ key }) => output[key].some((f) => !f.archived))?.key || 'analysis',
-  );
-  const onConverted = tab === 'converted';
+  const fallbackNode = GROUPS.find(({ key }) => output[key].some((f) => !f.archived))?.key || 'analysis';
+  const { open: openNodes, toggle: toggleNode, expand: expandNode } = useOpenNodes<OutputTab>({
+    storageKey: OUTPUT_OPEN_KEY,
+    legacyTabKey: OUTPUT_LEGACY_TAB_KEY,
+    validKeys: OUTPUT_NODE_KEYS,
+    fallbackKeys: [fallbackNode],
+  });
   const [convertedFilter, setConvertedFilter] = useState<ConvertedFilter>('all');
   const converted = scan.input.converted;
   const hasOutputs = hasAnyOutput(scan);
@@ -570,12 +558,11 @@ export function OutputPanel({
   // 旧服务进程没有 canIngest：不给「重新转换」
   const canIngest = Boolean(scan.input.canIngest);
 
-  // 批量模式：null = 没开；开了就是已勾选的路径集合。只在当前标签里选，切标签清空
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  // 批量模式：当前批量所属组 + 已勾选的路径集合。范围限这一组，换工作空间清空
+  const [batch, setBatch] = useState<{ group: GroupKey; paths: Set<string> } | null>(null);
   useEffect(() => {
-    // 转换产物不能批量收藏 / 归档：切过去就退出批量
-    setSelected((current) => (tab === 'converted' ? null : current ? new Set() : current));
-  }, [tab, projectId]);
+    setBatch(null);
+  }, [projectId]);
 
   useEffect(() => {
     setConvertedFilter('all');
@@ -586,15 +573,10 @@ export function OutputPanel({
   }, [sortKey]);
 
   useEffect(() => {
-    localStorage.setItem(OUTPUT_TAB_KEY, tab);
-  }, [tab]);
-
-  useEffect(() => {
     localStorage.setItem(OUTPUT_VIEW_KEY, viewMode);
   }, [viewMode]);
 
-  // 三组一起算：搜索时每个标签上挂的是「这组有几条命中」，
-  // 才知道要找的东西是不是躺在另一个标签里。
+  // 三组一起算：搜索时每组只留匹配项，计数也按命中数报
   const groups = useMemo(
     () =>
       GROUPS.map((group) => {
@@ -625,21 +607,36 @@ export function OutputPanel({
   );
 
   const searching = query.trim().length > 0;
+  const groupHits = (group: (typeof groups)[number]) =>
+    group.files.length + group.archivedFiles.length;
 
-  // 勾选的按当前标签里能看到的顺序取（主列表 + 已归档）；搜索过滤掉的不算，免得动到看不见的
-  const current = groups.find((group) => group.key === tab);
-  const selectedItems = selected && current
-    ? [...current.files, ...current.archivedFiles].filter((item) => selected.has(item.path))
+  const convertedMatchesFilter = (item: ConvertedItem) => {
+    if (activeConvertedFilter === 'unreferenced' && item.referencedBy?.length !== 0) return false;
+    if (activeConvertedFilter === 'stale' && item.sourceState !== 'stale') return false;
+    return true;
+  };
+  const convertedHitCount = converted.filter(
+    (item) => convertedMatchesFilter(item) && matchConverted(item, query),
+  ).length;
+  const convertedVisible = !searching || convertedHitCount > 0;
+  const convertedOpen = convertedVisible && (searching ? convertedHitCount > 0 : openNodes.includes('converted'));
+  const visibleGroups = groups.filter((group) => !searching || groupHits(group) > 0);
+  const anyVisible = convertedVisible || visibleGroups.length > 0;
+
+  // 勾选的按当前批量组里能看到的顺序取（主列表 + 已归档）；搜索过滤掉的不算，免得动到看不见的
+  const currentBatchGroup = batch ? groups.find((group) => group.key === batch.group) : null;
+  const selectedItems = batch && currentBatchGroup
+    ? [...currentBatchGroup.files, ...currentBatchGroup.archivedFiles].filter((item) => batch.paths.has(item.path))
     : [];
   const archivableItems = selectedItems.filter((item) => !archiveBlockedReason(item, output.canArchive));
 
   const toggleSelect = (item: FileItem) => {
-    setSelected((prev) => {
+    setBatch((prev) => {
       if (!prev) return prev;
-      const next = new Set(prev);
-      if (next.has(item.path)) next.delete(item.path);
-      else next.add(item.path);
-      return next;
+      const paths = new Set(prev.paths);
+      if (paths.has(item.path)) paths.delete(item.path);
+      else paths.add(item.path);
+      return { ...prev, paths };
     });
   };
 
@@ -652,8 +649,98 @@ export function OutputPanel({
         ? { description: `另有 ${selectedItems.length - toPin.length} 份本来就在收藏里` }
         : undefined,
     );
-    setSelected(null);
+    setBatch(null);
   };
+
+  const renderBatchAction = (key: GroupKey) => {
+    if (batch?.group !== key) {
+      return (
+        <RootActionButton
+          label="批量操作"
+          onClick={() => setBatch({ group: key, paths: new Set() })}
+        >
+          <ListChecks className="size-3.5" />
+        </RootActionButton>
+      );
+    }
+    return (
+      <DropdownMenu>
+        <HeaderTooltip label="批量操作">
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label="批量操作"
+                className={cn(ROOT_ACTION_BUTTON, 'text-foreground')}
+              />
+            }
+          >
+            <ListChecks className="size-3.5" />
+          </DropdownMenuTrigger>
+        </HeaderTooltip>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem disabled={!selectedItems.length} onClick={pinSelected}>
+            <Star />
+            批量收藏
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={!archivableItems.length}
+            className={selectedItems.length && !archivableItems.length ? 'items-start' : undefined}
+            onClick={() => {
+              setArchiveError('');
+              setArchiving({ items: archivableItems, group: key });
+            }}
+          >
+            <Archive className={selectedItems.length && !archivableItems.length ? 'mt-0.5' : undefined} />
+            {selectedItems.length && !archivableItems.length ? (
+              <span className="flex max-w-64 flex-col gap-0.5">
+                <span>批量归档</span>
+                <span className="text-[11px] leading-snug text-muted-foreground">
+                  {archiveBlockedReason(selectedItems[0], output.canArchive)}
+                </span>
+              </span>
+            ) : (
+              '批量归档'
+            )}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setBatch(null)}>
+            <X />
+            退出批量
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
+
+  const renderConvertedFilterAction = () => (
+    <Select
+      value={activeConvertedFilter}
+      onValueChange={(value) => {
+        if (convertedFilters.includes(value as ConvertedFilter)) {
+          setConvertedFilter(value as ConvertedFilter);
+        }
+      }}
+    >
+      <HeaderTooltip label="筛选">
+        <SelectTrigger className={ROOT_SELECT_TRIGGER} aria-label="筛选转换产物">
+          <ListFilter
+            className={cn(
+              'size-3.5',
+              activeConvertedFilter === 'all' ? 'text-muted-foreground' : 'text-foreground',
+            )}
+          />
+        </SelectTrigger>
+      </HeaderTooltip>
+      <SelectContent align="end" className="min-w-36 w-max">
+        {convertedFilters.map((option) => (
+          <SelectItem key={option} value={option}>
+            {CONVERTED_FILTERS[option]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 
   const confirmArchive = async () => {
     if (!archiving) return;
@@ -677,7 +764,7 @@ export function OutputPanel({
         }
       }
       setArchiving(null);
-      setSelected(null);
+      setBatch(null);
       toast.success(
         items.length === 1
           ? `已归档到 ${lastTo || `output/${group}/一次归档/`}`
@@ -695,7 +782,7 @@ export function OutputPanel({
       if (done) {
         // 前面成功的已经移走了，确认框里只留没做完的，重试不会撞「文件不存在」
         setArchiving({ items: items.slice(done), group });
-        setSelected((prev) => (prev ? new Set(items.slice(done).map((item) => item.path)) : prev));
+        setBatch((prev) => (prev ? { ...prev, paths: new Set(items.slice(done).map((item) => item.path)) } : prev));
         setArchiveError(`已归档 ${done} 份，第 ${done + 1} 份「${items[done].title || items[done].name}」失败，后面的没动：\n${message}`);
       } else {
         setArchiveError(message);
@@ -706,214 +793,143 @@ export function OutputPanel({
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <section className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-h-8 min-w-0 items-center justify-between gap-3">
-          <div className="min-w-0 shrink">
-            <PanelTitle>产出列表</PanelTitle>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {selected ? (
-              <span className="text-xs text-muted-foreground">已选 {selectedItems.length}</span>
-            ) : null}
-            <ViewModeToggle mode={viewMode} onChange={setViewMode} label="产出清单" />
-            <Select
-              value={sortKey}
-              onValueChange={(value) => {
-                if (value === 'name' || value === 'mtimeAsc' || value === 'mtimeDesc') {
-                  setSortKey(value);
-                }
-              }}
-            >
-              <HeaderTooltip label="排序">
-                <SelectTrigger className={ICON_SELECT_TRIGGER} aria-label="排序产出文档">
-                  <ArrowUpDown
-                    className={cn(
-                      'size-3.5',
-                      sortKey === 'name' ? 'text-muted-foreground' : 'text-foreground',
-                    )}
-                  />
-                </SelectTrigger>
-              </HeaderTooltip>
-              <SelectContent align="end" className="min-w-36 w-max">
-                <SelectItem value="name">{SORTS.name}</SelectItem>
-                <SelectItem value="mtimeAsc">{SORTS.mtimeAsc}</SelectItem>
-                <SelectItem value="mtimeDesc">{SORTS.mtimeDesc}</SelectItem>
-              </SelectContent>
-            </Select>
-            {onConverted && convertedFilters.length > 1 ? (
-              <Select
-                value={activeConvertedFilter}
-                onValueChange={(value) => {
-                  if (convertedFilters.includes(value as ConvertedFilter)) {
-                    setConvertedFilter(value as ConvertedFilter);
-                  }
-                }}
-              >
-                <HeaderTooltip label="筛选">
-                  <SelectTrigger className={ICON_SELECT_TRIGGER} aria-label="筛选转换产物">
-                    <ListFilter
-                      className={cn(
-                        'size-3.5',
-                        activeConvertedFilter === 'all' ? 'text-muted-foreground' : 'text-foreground',
-                      )}
-                    />
-                  </SelectTrigger>
-                </HeaderTooltip>
-                <SelectContent align="end" className="min-w-36 w-max">
-                  {convertedFilters.map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {CONVERTED_FILTERS[option]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
-            <ExpandableSearch
-              key={projectId}
-              value={query}
-              onChange={setQuery}
-              expandedClassName="w-[10rem] sm:w-[12rem]"
-              aria-label="搜索产出文档"
-            />
-            {onConverted ? null : selected ? (
-              <DropdownMenu>
-                <HeaderTooltip label="批量操作">
-                  <DropdownMenuTrigger
-                    render={
-                      <Button variant="outline" size="icon" className="size-8 shadow-sm" aria-label="批量操作" />
-                    }
-                  >
-                    <MoreHorizontal className="size-3.5" />
-                  </DropdownMenuTrigger>
-                </HeaderTooltip>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem disabled={!selectedItems.length} onClick={pinSelected}>
-                    <Star />
-                    批量收藏
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!archivableItems.length}
-                    className={selectedItems.length && !archivableItems.length ? 'items-start' : undefined}
-                    onClick={() => {
-                      setArchiveError('');
-                      setArchiving({ items: archivableItems, group: tab });
-                    }}
-                  >
-                    <Archive className={selectedItems.length && !archivableItems.length ? 'mt-0.5' : undefined} />
-                    {selectedItems.length && !archivableItems.length ? (
-                      <span className="flex max-w-64 flex-col gap-0.5">
-                        <span>批量归档</span>
-                        <span className="text-[11px] leading-snug text-muted-foreground">
-                          {archiveBlockedReason(selectedItems[0], output.canArchive)}
-                        </span>
-                      </span>
-                    ) : (
-                      '批量归档'
-                    )}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setSelected(null)}>
-                    <X />
-                    退出批量
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <HeaderIconButton
-                label="批量操作"
-                variant="outline"
-                className="size-8 shadow-sm"
-                onClick={() => setSelected(new Set())}
-              >
-                <ListChecks className="size-3.5" />
-              </HeaderIconButton>
-            )}
-          </div>
-        </div>
-
-        <Tabs
-          value={tab}
+    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+      <PanelToolbar query={query} onQueryChange={setQuery} searchLabel="搜索产出文档">
+        <ViewModeToggle mode={viewMode} onChange={setViewMode} label="产出清单" />
+        <Select
+          value={sortKey}
           onValueChange={(value) => {
-            if (isOutputTab(value)) setTab(value);
+            if (value === 'name' || value === 'mtimeAsc' || value === 'mtimeDesc') {
+              setSortKey(value);
+            }
           }}
-          className="gap-4"
         >
-          <TabsList variant="line">
-            <TabsTrigger value="converted" className="px-2">
-              <span className="truncate">转换产物</span>
-              <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                {searching ? converted.filter((item) => matchConverted(item, query)).length : converted.length}
-              </span>
-            </TabsTrigger>
-            {groups.map(({ key, title, files, total, archivedFiles }) => (
-              <TabsTrigger key={key} value={key} className="px-2">
-                <span className="truncate">{title}</span>
-                {/* 标签上只报主列表数：归档数挤在这里看不清，已归档分区的标题行里有 */}
-                <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                  {searching ? files.length + archivedFiles.filter((f) => !f.archiveRole).length : total}
-                </span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-
-          {groups.map(({ key, title, hint, files, total, archivedFiles, archivedTotal }) => (
-            <TabsContent key={key} value={key}>
-              <OutputGroup
-                title={title}
-                hint={hint}
-                dir={key}
-                files={files}
-                total={total}
-                archivedFiles={archivedFiles}
-                archivedTotal={archivedTotal}
-                canArchive={output.canArchive}
-                onArchive={(item) => {
-                  setArchiveError('');
-                  setArchiving({ items: [item], group: key });
-                }}
-                canRename={canConvert ? output.canRename : 'missing'}
-                onRename={setRenaming}
-                onConvert={canConvert ? setConverting : undefined}
-                searching={searching}
-                viewMode={viewMode}
-                pins={pins}
-                absPath={absPath}
-                onTogglePin={togglePin}
-                projectId={projectId}
-                fileManager={fileManager}
-                openPath={openPath}
-                onOpen={onOpen}
-                selected={key === tab ? selected : null}
-                onToggleSelect={toggleSelect}
+          <HeaderTooltip label="排序">
+            <SelectTrigger className={TOOLBAR_SELECT_TRIGGER} aria-label="排序产出文档">
+              <ArrowUpDown
+                className={cn(
+                  'size-4',
+                  sortKey === 'name' ? 'text-muted-foreground' : 'text-foreground',
+                )}
               />
-            </TabsContent>
-          ))}
+            </SelectTrigger>
+          </HeaderTooltip>
+          <SelectContent align="end" className="min-w-36 w-max">
+            <SelectItem value="name">{SORTS.name}</SelectItem>
+            <SelectItem value="mtimeAsc">{SORTS.mtimeAsc}</SelectItem>
+            <SelectItem value="mtimeDesc">{SORTS.mtimeDesc}</SelectItem>
+          </SelectContent>
+        </Select>
+      </PanelToolbar>
 
-          <TabsContent value="converted" className="flex min-w-0 flex-col gap-2">
-            <TruncatedHint text={CONVERTED_HINT}>{CONVERTED_HINT}</TruncatedHint>
-            <ConvertedLayoutNotice scan={scan} />
-            <ConvertedList
-              items={converted}
-              hasOutputs={hasOutputs}
-              viewMode={viewMode}
-              query={query}
-              activeFilter={activeConvertedFilter}
-              sortKey={sortKey}
-              projectId={projectId}
-              absPath={absPath}
-              openPath={openPath}
-              onOpen={onOpen}
-              canIngest={canIngest}
-              ingestRunning={ingest.running}
-              ingestingPath={ingest.job?.path || ''}
-              onIngest={(filePath) => void ingest.start(filePath)}
-              canCopy={canConvert ? output.canCopyConverted : 'missing'}
-              onCopy={setCopying}
-            />
-          </TabsContent>
-        </Tabs>
-      </section>
+      <ScrollArea className="min-h-0 w-full flex-1" viewportClassName="px-3 pt-2 pb-3">
+        <div className="@container flex min-w-0 flex-col gap-1">
+          {searching && !anyVisible ? (
+            <EmptyState title="没有匹配的产出文档" hint="试试更短的关键词，或清空搜索" />
+          ) : (
+            <>
+              {convertedVisible ? (
+                <section className="flex min-w-0 flex-col">
+                  <TreeRootNode
+                    label="转换产物"
+                    icon={FileCheck}
+                    count={searching ? convertedHitCount : converted.length}
+                    open={convertedOpen}
+                    onToggle={() => { if (!searching) toggleNode('converted'); }}
+                    hint={CONVERTED_HINT}
+                    actions={
+                      convertedFilters.length > 1 && activeConvertedFilter === 'all'
+                        ? renderConvertedFilterAction()
+                        : undefined
+                    }
+                    pinnedAction={
+                      convertedFilters.length > 1 && activeConvertedFilter !== 'all'
+                        ? renderConvertedFilterAction()
+                        : undefined
+                    }
+                  />
+                  {convertedOpen ? (
+                    <div className="flex min-w-0 flex-col gap-2 pt-0.5">
+                      <div className="pl-[50px] pr-2">
+                        <ConvertedLayoutNotice scan={scan} />
+                      </div>
+                      <ConvertedList
+                        items={converted}
+                        hasOutputs={hasOutputs}
+                        viewMode={viewMode}
+                        query={query}
+                        activeFilter={activeConvertedFilter}
+                        sortKey={sortKey}
+                        projectId={projectId}
+                        absPath={absPath}
+                        openPath={openPath}
+                        onOpen={onOpen}
+                        canIngest={canIngest}
+                        ingestRunning={ingest.running}
+                        ingestingPath={ingest.job?.path || ''}
+                        onIngest={(filePath) => void ingest.start(filePath)}
+                        canCopy={canConvert ? output.canCopyConverted : 'missing'}
+                        onCopy={setCopying}
+                      />
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {visibleGroups.map((group) => {
+                const hits = groupHits(group);
+                const open = searching ? hits > 0 : openNodes.includes(group.key);
+                return (
+                  <section key={group.key} className="flex min-w-0 flex-col">
+                    <TreeRootNode
+                      label={group.title}
+                      icon={groupIcon(group.key)}
+                      count={searching ? hits : group.total}
+                      open={open}
+                      onToggle={() => { if (!searching) toggleNode(group.key); }}
+                      hint={group.hint}
+                      actions={batch?.group === group.key ? undefined : renderBatchAction(group.key)}
+                      pinnedAction={batch?.group === group.key ? renderBatchAction(group.key) : undefined}
+                      metaExtra={batch?.group === group.key ? `已选 ${selectedItems.length}` : undefined}
+                    />
+                    {open ? (
+                      <div className="pt-0.5">
+                        <OutputGroup
+                          title={group.title}
+                          dir={group.key}
+                          files={group.files}
+                          total={group.total}
+                          archivedFiles={group.archivedFiles}
+                          archivedTotal={group.archivedTotal}
+                          canArchive={output.canArchive}
+                          onArchive={(item) => {
+                            setArchiveError('');
+                            setArchiving({ items: [item], group: group.key });
+                          }}
+                          canRename={canConvert ? output.canRename : 'missing'}
+                          onRename={setRenaming}
+                          onConvert={canConvert ? setConverting : undefined}
+                          searching={searching}
+                          viewMode={viewMode}
+                          pins={pins}
+                          absPath={absPath}
+                          onTogglePin={togglePin}
+                          projectId={projectId}
+                          fileManager={fileManager}
+                          openPath={openPath}
+                          onOpen={onOpen}
+                          selected={batch?.group === group.key ? batch.paths : null}
+                          onToggleSelect={toggleSelect}
+                        />
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </ScrollArea>
 
       <RenameDialog
         projectId={projectId}
@@ -944,8 +960,10 @@ export function OutputPanel({
         onCopied={(result) => {
           const label = GROUPS.find((g) => g.key === result.group)?.title || result.group;
           // 切到目标组，先按落点打开占位条目（还没有 docKey）；SSE 推来新扫描后再换成正式条目
+          // 搜索会按关键词隐藏目标组，先清掉搜索，免得展开/定位落在一个看不见的组上
+          setQuery('');
           const name = result.target.split('/').pop() || '';
-          setTab(result.group);
+          expandNode(result.group);
           onOpen({ path: result.target, name, ext: '.md', reader: 'markdown', size: 0, mtime: result.copiedAt, title: copying?.title || name });
           setFollowPath(result.target);
           toast.success(`已复制到${label}`, {

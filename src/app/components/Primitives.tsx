@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode, type MouseEvent, type ReactElement } from 'react';
 import { Check, ChevronLeft, ChevronRight, Copy, Loader2, MoreHorizontal, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -64,13 +64,6 @@ export function SectionTitle({
   );
 }
 
-/** 清单区大标题。字体、字号跟顶栏项目名称一致。 */
-export function PanelTitle({ children }: { children: ReactNode }) {
-  return (
-    <h2 className="font-display truncate text-lg leading-tight sm:text-xl">{children}</h2>
-  );
-}
-
 export function EmptyState({ title, hint }: { title: string; hint?: string }) {
   return (
     <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center">
@@ -80,39 +73,7 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
   );
 }
 
-/**
- * 看板变窄或预览展开时单行截断；只有真的溢出时才出 tooltip，完整说明才有必要看。
- * 可见行需要带标记（如 code）时另传 children，tooltip 仍用纯文本。
- */
-export function TruncatedHint({ text, children }: { text: string; children?: ReactNode }) {
-  const ref = useRef<HTMLParagraphElement>(null);
-  const [overflowed, setOverflowed] = useState(false);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const check = () => setOverflowed(el.scrollWidth - el.clientWidth > 1);
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [text]);
-
-  return (
-    <TooltipProvider delay={300}>
-      <Tooltip disabled={!overflowed}>
-        <TooltipTrigger
-          render={<p ref={ref} className="min-w-0 truncate text-xs text-muted-foreground" />}
-        >
-          {children ?? text}
-        </TooltipTrigger>
-        <TooltipContent className="max-w-sm">{text}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
-
-/** 行上的拖放属性：树形视图的拖动整理用，直接挂在行的 button 上，不多包一层 DOM（会破坏分割线） */
+/** 行上的拖放属性：树形视图的拖动整理用，直接挂在行的 button 上，不多包一层 DOM */
 export type RowDragProps = Pick<
   ButtonHTMLAttributes<HTMLButtonElement>,
   'draggable' | 'onDragStart' | 'onDragEnd' | 'onDragOver' | 'onDragLeave' | 'onDrop'
@@ -121,6 +82,7 @@ export type RowDragProps = Pick<
 export function Row({
   active,
   indent,
+  title,
   onClick,
   children,
   className,
@@ -128,8 +90,10 @@ export function Row({
   dropTarget,
 }: {
   active?: boolean;
-  /** 树形视图里的层级：每层往右缩 1.125rem，行本身仍然是整行宽（悬停底色不断） */
+  /** 树形视图里的层级：一级与根名称左缘对齐（50px），每深一层再右移 14px */
   indent?: number;
+  /** 完整路径等提醒；子行副行不再重复路径，靠它看全 */
+  title?: string;
   onClick?: () => void;
   children: ReactNode;
   className?: string;
@@ -137,33 +101,22 @@ export function Row({
   /** 拖着东西停在这一行上、松手就会落到这里：上一圈描边 */
   dropTarget?: boolean;
 }) {
-  // 树形行（有 indent）的底边线不横贯整行，左端退到与本行内容左对齐：
-  // 目录里挨着的几个文件看分割线就知道是同层级的并列项，线跟着层级缩进。
-  // border-b 做不到「左边留空」，改用 after 伪元素画这条线。
-  const pad = indent === undefined ? undefined : `calc(0.75rem + ${indent} * 1.125rem)`;
+  // 子行平铺：无卡片框、无分割线，选中用纯圆角色块（不再叠左侧竖线）
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
       {...dragProps}
       style={
-        pad ? ({ paddingLeft: pad, '--row-sep-left': pad } as CSSProperties) : undefined
+        indent === undefined
+          ? undefined
+          : { paddingLeft: `calc(50px + ${indent} * 14px)` }
       }
       data-active={active || undefined}
       className={cn(
-        'relative flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-accent',
-        pad
-          ? cn(
-              'after:absolute after:right-0 after:bottom-0 after:left-[var(--row-sep-left)] after:h-px after:bg-border last:after:content-none',
-              // 缩进的分割线只画了右半截：本行或下一行上了底色时，它会在色块左上角 / 左下角
-              // 留出 1px 的缺口。这时两条都藏掉，靠底色本身分隔
-              active
-                ? 'after:content-none'
-                : 'after:[content:""] hover:after:content-none [&:has(+:hover)]:after:content-none [&:has(+[data-active])]:after:content-none',
-            )
-          : 'border-b border-border last:border-b-0',
-        // 选中：深一档的底 + 左侧竖条，与 hover 的浅灰区分开
-        active && 'bg-selected shadow-[inset_2px_0_0_0_var(--color-foreground)] hover:bg-selected',
+        'relative flex w-full items-center gap-2 rounded-md py-[5px] pr-2 pl-[50px] text-left transition-colors hover:bg-accent',
+        active && 'bg-selected text-foreground hover:bg-selected',
         dropTarget && 'bg-accent ring-2 ring-ring ring-inset',
         className,
       )}
@@ -394,7 +347,7 @@ export function RowActions({
             tabIndex={-1}
             aria-label={label}
             title={label}
-            className="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
             onClick={(event: MouseEvent) => event.stopPropagation()}
           />
         }

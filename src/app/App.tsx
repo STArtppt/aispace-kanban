@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle,
   CircleHelp,
   FolderInput,
   FolderOutput,
@@ -8,21 +7,21 @@ import {
   Moon,
   PanelLeftClose,
   RefreshCw,
-  Settings2,
   Sun,
-  X,
 } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Toaster } from '@/components/ui/sonner';
-import { CreateWorkspaceDialog } from '@/components/CreateWorkspaceDialog';
 import { HeaderIconButton } from '@/components/Primitives';
 import { HelpPanel } from '@/components/HelpPanel';
 import { InputPanel } from '@/components/InputPanel';
 import { OutputPanel } from '@/components/OutputPanel';
+import { PreviewEmpty } from '@/components/PreviewEmpty';
 import { QuestionsFab, countPending } from '@/components/QuestionsDialog';
 import { Workbench, type WorkbenchPage } from '@/components/Workbench';
 import { Reader } from '@/components/Reader';
 import { SidebarRail } from '@/components/SidebarRail';
+import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher';
 import { UnavailableWorkspace, WorkspaceDialog } from '@/components/WorkspaceSettings';
 import { VisualPanel } from '@/components/VisualPanel';
 import { useBoardSession, type View } from '@/hooks/useBoardSession';
@@ -39,8 +38,6 @@ import { cn } from '@/lib/utils';
 const PREVIEW_MOTION_MS = 320;
 /** 宽屏断点（与 Tailwind min-[900px] 对齐） */
 const WIDE_MQ = '(min-width: 900px)';
-/** 宽屏有预览时看板宽 = 2× 侧栏 w-56 */
-const BOARD_COMPACT = '28rem';
 
 /**
  * 预览位里放的东西：一份工作空间文件，或看板帮助文档。
@@ -50,7 +47,7 @@ type Preview = { kind: 'file'; file: FileItem } | { kind: 'help' };
 
 /**
  * 控制预览进出场：关闭时先播离场再卸载，切换文档时只换内容不重播。
- * visible 只驱动看板 width；预览用 flex-1 吃剩余空间，由浏览器逐帧填满，避免 JS 设双宽度打架。
+ * visible 只驱动预览的淡入 / 位移，不再控制看板宽度（导航栏与预览现在是并排两栏）。
  *
  * 依赖的是 preview 对象本身（调用方用 useMemo 稳住身份）：扫描刷新后 FileItem 会换一个新
  * 对象，那时也该把新的那份换进来，用字符串 key 做依赖会漏掉这次更新。
@@ -168,7 +165,11 @@ function usePersistedFlag(key: string, fallback: boolean) {
   return [value, setValue] as const;
 }
 
-function SidebarBody({
+/**
+ * 单一导航栏的内部结构：顶栏（切换器 + 根路径 + 收起）/ 视图 tab / 面板滚动区 / 底栏。
+ * 宽屏固定 28rem，窄屏铺满屏（由外层 App 的 nav 控制宽度）；面板内容作 children 传入。
+ */
+function NavBody({
   projects,
   activeId,
   select,
@@ -184,7 +185,10 @@ function SidebarBody({
   openHelp,
   onCollapse,
   onProjectAdded,
-  onNavigate,
+  fallbackName,
+  rootPath,
+  showToolbar,
+  children,
 }: {
   projects: Project[];
   activeId: string;
@@ -201,101 +205,73 @@ function SidebarBody({
   openHelp: () => void;
   onCollapse: () => void;
   onProjectAdded: (id: string) => void | Promise<void>;
-  onNavigate?: () => void;
+  /** 当前工作空间登记表里找不到时的兜底标题 */
+  fallbackName?: string;
+  /** 当前工作空间根路径，mono 小字显示在切换器下面 */
+  rootPath: string;
+  /** 当前视图是否有面板自带工具行；视觉呈现没有，分段 tab 下直接出底边线 */
+  showToolbar: boolean;
+  children: ReactNode;
 }) {
+  const headerRef = useRef<HTMLElement>(null);
   return (
     <>
-      <div className="flex items-center justify-between px-1">
-        <span className="flex min-w-0 items-center gap-1.5">
-          {/* 黑字 logo：深色模式反相成白字，避免融进背景 */}
-          <img src="/logo-ai.png" alt="" className="h-5 w-auto shrink-0 dark:invert" />
-          <span className="font-display truncate text-base">工作空间看板</span>
-        </span>
-        <div className="flex items-center gap-0.5">
-          {onNavigate ? (
-            <HeaderIconButton
-              label="关闭菜单"
-              className="max-[899px]:inline-flex min-[900px]:hidden"
-              onClick={onNavigate}
+      <header ref={headerRef} className="flex h-16 shrink-0 items-center gap-2 border-b border-border px-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <WorkspaceSwitcher
+            projects={projects}
+            activeId={activeId}
+            fallbackName={fallbackName}
+            onSelect={select}
+            onSettings={setSettingsFor}
+            onProjectAdded={onProjectAdded}
+            anchorRef={headerRef}
+          />
+          {rootPath ? (
+            <span
+              className="block truncate font-mono text-[11px] text-muted-foreground"
+              title={rootPath}
             >
-              <X className="size-4" />
-            </HeaderIconButton>
+              {rootPath}
+            </span>
           ) : null}
         </div>
+        <HeaderIconButton
+          label="收起侧栏"
+          className="hidden shrink-0 min-[900px]:inline-flex"
+          onClick={onCollapse}
+        >
+          <PanelLeftClose className="size-4" />
+        </HeaderIconButton>
+      </header>
+
+      <div
+        className={cn(
+          'flex shrink-0 flex-col bg-background px-3 pt-2.5',
+          showToolbar ? 'pb-0' : 'border-b border-border pb-2.5',
+        )}
+      >
+        <Tabs
+          value={view}
+          onValueChange={(value) => {
+            if (value === 'input' || value === 'output' || value === 'prototypes') setView(value);
+          }}
+          className="gap-0"
+        >
+          <TabsList variant="segmented" className="h-auto w-full">
+            {NAV.map(({ key, label }) => (
+              <TabsTrigger key={key} value={key} className="flex-1 py-1.5 text-xs">
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
       </div>
 
-      <div className="flex flex-col gap-1">
-        <span className="px-2 text-[11px] text-muted-foreground">工作空间</span>
-        {projects.map((project) => {
-          const broken = project.status && !project.status.ok;
-          return (
-            <div
-              key={project.id}
-              className={cn(
-                // border-transparent 常驻：选中时才上色，避免多出 1px 让行错位
-                'group flex items-center gap-1 rounded-md border border-transparent pr-1 transition-colors hover:bg-accent',
-                // 选中态同概览页「进行中」阶段：浅灰底 + 细深色描边
-                project.id === activeId && 'border-foreground/40 bg-selected hover:bg-selected',
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  select(project.id);
-                  onNavigate?.();
-                }}
-                title={broken ? `目录找不到了：${project.root}` : project.root}
-                className={cn(
-                  'flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-sm',
-                  project.id === activeId && 'font-medium',
-                )}
-              >
-                {broken ? <AlertTriangle className="size-3.5 shrink-0 text-destructive" /> : null}
-                <span className="truncate">{project.name}</span>
-              </button>
-              <HeaderIconButton
-                label="工作空间设置"
-                onClick={() => setSettingsFor(project)}
-                className={cn(
-                  'size-7 shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100',
-                  broken && 'opacity-100',
-                )}
-              >
-                <Settings2 className="size-3.5" />
-              </HeaderIconButton>
-            </div>
-          );
-        })}
-        <CreateWorkspaceDialog onDone={onProjectAdded} />
-      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
 
-      <div className="flex flex-col gap-1">
-        <span className="px-2 text-[11px] text-muted-foreground">视图</span>
-        {NAV.map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => {
-              setView(key);
-              onNavigate?.();
-            }}
-            className={cn(
-              'flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent',
-              view === key && 'border-foreground/40 bg-selected font-medium hover:bg-selected',
-            )}
-          >
-            <Icon className="size-4" />
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="mt-auto flex flex-col gap-2 px-1">
+      <footer className="flex shrink-0 flex-col gap-2 border-t border-border px-3 py-2.5">
         <div className="flex items-center gap-1">
-          {/* 窄屏是抽屉侧栏，抽屉自己有关闭按钮，不需要再给一个「收起」 */}
-          <HeaderIconButton label="收起侧栏" className="max-[899px]:hidden" onClick={onCollapse}>
-            <PanelLeftClose className="size-4" />
-          </HeaderIconButton>
           <HeaderIconButton label="切换主题" onClick={toggleTheme}>
             {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </HeaderIconButton>
@@ -314,7 +290,7 @@ function SidebarBody({
             {version}
           </span>
         ) : null}
-      </div>
+      </footer>
     </>
   );
 }
@@ -328,7 +304,6 @@ export default function App() {
   );
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [settingsFor, setSettingsFor] = useState<Project | null>(null);
-  const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = usePersistedFlag(RAIL_KEY, false);
   const [autoHide, setAutoHide] = usePersistedFlag(AUTOHIDE_KEY, true);
   const { dark, toggle } = useTheme();
@@ -350,7 +325,7 @@ export default function App() {
   const records = useRecords(activeId, changeToken);
   const feedback = useFeedback(activeId, changeToken);
   // ⌘K 的接线在 `Workbench` 里（壳负责快捷键），这里只管开关状态
-  // 帮助和文件共用预览位，所以互斥：开帮助时先把文件预览关掉，关帮助就回到看板。
+  // 帮助和文件共用预览位，所以互斥：开帮助时先把文件预览关掉，关帮助就回到空态。
   // useMemo 稳住对象身份，否则每次渲染都是新对象，进出场动画会被反复重放。
   const preview = useMemo<Preview | null>(
     () => (helpOpen ? { kind: 'help' } : openFile ? { kind: 'file', file: openFile } : null),
@@ -361,7 +336,6 @@ export default function App() {
   const openHelp = () => {
     selectFile(null);
     setHelpOpen(true);
-    setNavOpen(false);
   };
   // 转换任务提到这一层：待转换列表和预览页的「重新转换」共用同一轮任务
   // （服务端每个项目只允许一个，各持一份状态会让第二处显示成「没反应」）
@@ -388,21 +362,20 @@ export default function App() {
     setWorkbenchOpen(false);
   }, [activeId]);
 
-  // 预览卸载后再清展开态，避免离场途中侧栏/看板突然弹回
+  // 预览卸载后再清展开态，避免离场途中导航栏突然弹回
   useEffect(() => {
     if (!mountedPreview) setPreviewExpanded(false);
   }, [mountedPreview]);
 
-  // 窄屏浮层打开时锁住背景滚动（含离场动画期）
+  // 窄屏预览浮层打开时锁住背景滚动（含离场动画期）
   useEffect(() => {
-    if (!previewActive && !navOpen) return;
-    if (isWide) return;
+    if (!previewActive || isWide) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [previewActive, navOpen, isWide]);
+  }, [previewActive, isWide]);
 
   const afterRegistryChange = async () => {
     await reloadProjects();
@@ -454,7 +427,15 @@ export default function App() {
     if (!next) setQuestionFocus(null);
   };
 
-  const sidebarProps = {
+  const activeProject = projects.find((p) => p.id === activeId);
+  const headerTitle =
+    scan?.meta?.data?.identity?.项目名称 ||
+    scan?.meta?.data?.workspace?.name ||
+    activeProject?.name ||
+    '工作空间看板';
+  const rootPath = activeProject?.root || scan?.project?.root || '';
+
+  const navProps = {
     projects,
     activeId,
     select,
@@ -472,108 +453,173 @@ export default function App() {
     onProjectAdded: async (id: string) => {
       await reloadProjects();
       select(id);
-      setNavOpen(false);
     },
+    fallbackName: headerTitle,
+    rootPath,
+    showToolbar: view !== 'prototypes' && Boolean(scan && scan.available !== false),
   };
-
-  const activeProject = projects.find((p) => p.id === activeId);
-  const headerTitle =
-    scan?.meta?.data?.identity?.项目名称 ||
-    scan?.meta?.data?.workspace?.name ||
-    activeProject?.name ||
-    '工作空间看板';
 
   const boardContent = (
     <>
       {error ? (
-        <div className="rounded-lg border border-destructive/40 px-4 py-3 text-sm text-destructive">{error}</div>
-      ) : null}
-
-      {!projects.length && !error ? (
-        <div className="mx-auto mt-16 max-w-md rounded-lg border border-dashed border-border px-6 py-10 text-center sm:mt-24">
-          <p className="text-sm">还没有登记工作空间。</p>
-          <p className="mt-2 text-xs text-muted-foreground">
-            用菜单里的「添加工作空间」填入目录，或在终端里跑
-            <code className="mx-1 rounded bg-muted px-1.5 py-0.5 font-mono">
-              aispace-kanban add &lt;目录&gt;
-            </code>
-          </p>
+        <div className="shrink-0 px-3 pt-3">
+          <div className="rounded-lg border border-destructive/40 px-4 py-3 text-sm text-destructive">
+            {error}
+          </div>
         </div>
       ) : null}
 
+      {!projects.length && !error ? (
+        <ScrollArea className="min-h-0 flex-1" viewportClassName="px-3 py-4">
+          <div className="mx-auto mt-12 max-w-md rounded-lg border border-dashed border-border px-6 py-10 text-center">
+            <p className="text-sm">还没有登记工作空间。</p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              点上方工作空间名，在下拉末尾选「新建」填目录；或在终端里跑
+              <code className="mx-1 rounded bg-muted px-1.5 py-0.5 font-mono">
+                aispace-kanban add &lt;目录&gt;
+              </code>
+            </p>
+          </div>
+        </ScrollArea>
+      ) : null}
+
       {scan?.available === false ? (
-        <UnavailableWorkspace
-          project={scan.project}
-          reasons={scan.unavailableReasons || []}
-          onSettings={() => {
-            const project = projects.find((p) => p.id === scan.project.id);
-            if (project) setSettingsFor(project);
-          }}
-          onRelinked={() => void afterRegistryChange()}
-        />
+        <ScrollArea className="min-h-0 flex-1" viewportClassName="px-3 py-4">
+          <UnavailableWorkspace
+            project={scan.project}
+            reasons={scan.unavailableReasons || []}
+            onSettings={() => {
+              const project = projects.find((p) => p.id === scan.project.id);
+              if (project) setSettingsFor(project);
+            }}
+            onRelinked={() => void afterRegistryChange()}
+          />
+        </ScrollArea>
       ) : null}
 
       {scan && scan.available !== false ? (
-        <>
-          {view === 'input' ? (
-            <InputPanel
-              scan={scan}
-              projectId={activeId}
-              openPath={openFile?.path || mountedFile?.path || ''}
-              onOpen={selectFileAndCloseHelp}
-              ingest={ingest}
-            />
-          ) : null}
-          {view === 'output' ? (
-            <OutputPanel
-              scan={scan}
-              openPath={openFile?.path || mountedFile?.path || ''}
-              onOpen={selectFileAndCloseHelp}
-              onOpenTemplateRefine={openTemplateRefine}
-              ingest={ingest}
-            />
-          ) : null}
-          {view === 'prototypes' ? (
-            <VisualPanel
-              scan={scan}
-              openPath={openFile?.path || mountedFile?.path || ''}
-              onOpen={selectFileAndCloseHelp}
-            />
-          ) : null}
-        </>
+        view === 'input' ? (
+          <InputPanel
+            scan={scan}
+            projectId={activeId}
+            openPath={openFile?.path || mountedFile?.path || ''}
+            onOpen={selectFileAndCloseHelp}
+            ingest={ingest}
+          />
+        ) : view === 'output' ? (
+          <OutputPanel
+            scan={scan}
+            openPath={openFile?.path || mountedFile?.path || ''}
+            onOpen={selectFileAndCloseHelp}
+            onOpenTemplateRefine={openTemplateRefine}
+            ingest={ingest}
+          />
+        ) : (
+          <VisualPanel
+            scan={scan}
+            openPath={openFile?.path || mountedFile?.path || ''}
+            onOpen={selectFileAndCloseHelp}
+          />
+        )
       ) : null}
     </>
   );
+  const previewNode = mountedPreview ? (
+    <section
+      className={cn(
+        'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background',
+        // 窄屏浮层：盖住导航栏，从底部向上滑入
+        !isWide && [
+          'fixed inset-0 z-30',
+          'transition-[opacity,transform] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          previewVisible
+            ? 'translate-y-0 opacity-100'
+            : 'pointer-events-none translate-y-3 opacity-0',
+        ],
+        // 宽屏：始终占满右侧预览区，只做淡入与轻微位移
+        isWide && [
+          'h-full transition-[opacity,transform] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          previewVisible
+            ? 'translate-x-0 opacity-100'
+            : 'pointer-events-none translate-x-4 opacity-0',
+        ],
+      )}
+    >
+      {mountedPreview.kind === 'help' ? (
+        <HelpPanel
+          onClose={() => setHelpOpen(false)}
+          expanded={previewExpanded}
+          onToggleExpand={() => setPreviewExpanded((v) => !v)}
+        />
+      ) : (
+        <Reader
+          projectId={activeId}
+          item={mountedPreview.file}
+          ingest={ingest}
+          canIngest={canIngest}
+          onClose={() => selectFile(null)}
+          expanded={previewExpanded}
+          onToggleExpand={() => setPreviewExpanded((v) => !v)}
+          pathSet={pathSet}
+          onOpenPath={openLinkedPath}
+          onBack={canGoBack ? goBack : undefined}
+          workspaceAvailable={readerWorkspaceAvailable}
+          refreshToken={changeToken}
+          deliveryFocus={deliveryFocus}
+          onOpenDeaiRule={openDeaiRule}
+          scan={scan}
+        />
+      )}
+    </section>
+  ) : null;
 
   return (
     /*
       布局契约（只认 900px 一个断点；类名必须是完整字面量，否则 Tailwind 扫不到）：
-        宽屏 ≥900：侧栏(w-56) | 看板(有预览时 2×侧栏 = w-[28rem]) | 预览(flex-1)
-                  预览「向左展开」后：侧栏+看板收为 0，预览占满
-                  进出场：看板与预览宽度像素联动（同步压缩/伸开）
-        窄屏 <900：顶栏 + 看板全屏；侧栏抽屉；预览全屏浮层
+        宽屏 ≥900：导航栏(w-[28rem]，顶栏切换器+根路径 / 视图 tab / 面板 / 底栏) | 预览区(flex-1)
+                  无预览时右侧显示空态，而不是让列表铺满全宽
+                  导航栏收起后变贴边工具条（SidebarRail）；预览「向左展开」时导航栏收为 0
+        窄屏 <900：导航栏全屏（切换器与 tab 在它自己的顶部）；预览全屏浮层
     */
     <div className="flex h-dvh w-full max-w-[100vw] overflow-hidden">
-      {/* ── 宽屏固定侧栏（展开全屏时收宽；勿在内层再写死 w-56，会把 px 内边距挤爆） ── */}
+      {/*
+        ── 单一导航栏：宽屏固定 28rem（收起 / 预览向左展开时收为 0）；窄屏全屏 ──
+        内层写死 w-[28rem]：宽度动画时内容不跟着重排，面板的 @container 断点也保持稳定。
+      */}
       <nav
+        key="nav"
+        inert={isWide && (((previewActive && previewExpanded) || collapsed)) ? true : undefined}
+        aria-hidden={(isWide && ((previewActive && previewExpanded) || collapsed)) || (!isWide && previewActive) || undefined}
         className={cn(
-          'hidden h-full shrink-0 flex-col gap-4 border-r border-border bg-muted/30 min-[900px]:flex',
-          'transition-[width,padding,opacity,border-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-          (previewActive && previewExpanded) || collapsed
-            ? 'pointer-events-none w-0 overflow-hidden border-r-0 py-4 opacity-0'
-            : 'w-56 overflow-y-auto px-3 py-4 opacity-100',
+          'flex h-full min-w-0 flex-col',
+          'transition-[width,opacity,border-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          isWide
+            ? cn(
+                'shrink-0 overflow-hidden border-r border-border',
+                (previewActive && previewExpanded) || collapsed
+                  ? 'pointer-events-none w-0 border-r-0 opacity-0'
+                  : 'w-[28rem] opacity-100',
+              )
+            : cn('border-r-0', previewActive ? 'hidden' : 'flex-1'),
         )}
       >
-        <SidebarBody {...sidebarProps} />
+        <div
+          className={cn(
+            'flex h-full min-h-0 shrink-0 flex-col bg-background',
+            isWide ? 'w-[28rem]' : 'w-full',
+          )}
+        >
+          <NavBody {...navProps}>{boardContent}</NavBody>
+        </div>
       </nav>
 
       {/*
-        ── 贴边悬浮工具条（宽屏是侧栏收起后的形态，窄屏是常驻入口） ──
+        ── 贴边悬浮工具条（仅宽屏导航栏收起后的形态） ──
         这层永远零宽：工具条始终悬浮在正文之上，不挤压内容（靠 85% 不透明度让下面透出来）。
-        窄屏没有完整侧栏可收，所以不看 collapsed，直接常驻。
       */}
-      {collapsed || !isWide ? (
+      {isWide && collapsed ? (
         <div
+          key="rail"
           className={cn(
             'relative h-full w-0 shrink-0',
             'transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
@@ -587,8 +633,7 @@ export default function App() {
             projects={projects}
             activeId={activeId}
             onSelectProject={select}
-            // 宽屏是把完整侧栏放回来，窄屏没有常驻侧栏，只能拉抽屉
-            onExpand={() => (isWide ? setCollapsed(false) : setNavOpen(true))}
+            onExpand={() => setCollapsed(false)}
             loading={loading}
             reload={reload}
             openHelp={openHelp}
@@ -601,136 +646,18 @@ export default function App() {
         </div>
       ) : null}
 
-      {/* ── 窄屏抽屉侧栏 ── */}
-      {navOpen ? (
-        <div className="fixed inset-0 z-40 flex min-[900px]:hidden">
-          <button
-            type="button"
-            aria-label="关闭菜单"
-            className="absolute inset-0 bg-background/60 backdrop-blur-[2px]"
-            onClick={() => setNavOpen(false)}
-          />
-          <nav className="relative z-10 flex h-full w-[min(18rem,86vw)] flex-col gap-4 overflow-y-auto border-r border-border bg-background px-3 py-4 shadow-lg">
-            <SidebarBody {...sidebarProps} onNavigate={() => setNavOpen(false)} />
-          </nav>
-        </div>
-      ) : null}
-
-      {/* ── 主区：看板 | 预览（窄屏的菜单/主题按钮并进看板抬头，不再单开一栏） ── */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/*
-          看板 + 预览行（宽屏）：
-            只动画看板 width（100% ↔ 28rem ↔ 0），预览用 flex-1 吃剩余——
-            由浏览器在 CSS 动画每一帧自动填满，不再用 ResizeObserver 双边设宽（易跳闪）。
-          窄屏：预览 fixed 浮层，看板隐藏。
-        */}
-        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <section
-            className={cn(
-              'flex min-h-0 min-w-0 flex-col overflow-hidden',
-              'transition-[width,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-              // 窄屏有预览：让位给浮层
-              !isWide && previewActive && 'hidden',
-              !isWide && !previewActive && 'min-w-0 flex-1',
-              // 宽屏无预览
-              isWide && !previewActive && 'min-w-0 flex-1',
-              // 宽屏有预览：width 走 style 插值；展开时淡出
-              isWide && previewActive && 'shrink-0',
-              isWide && previewActive && previewVisible && previewExpanded && 'pointer-events-none opacity-0',
-            )}
-            style={
-              // 只动画看板 width；预览 flex-1 自动吃剩余，避免双边 JS 设宽跳闪
-              isWide && previewActive
-                ? {
-                    width: !previewVisible ? '100%' : previewExpanded ? 0 : BOARD_COMPACT,
-                  }
-                : undefined
-            }
-          >
-            {/*
-              项目抬头常驻在滚动区外：切视图、滚动都看得见当前是哪个工作空间。
-              菜单和主题按钮已经下放给贴边工具条（窄屏也常驻），这里只剩标题，
-              所以没扫描结果时两个断点都收起来。
-            */}
-            <header
-              className={cn(
-                // h-16 与 Reader / HelpPanel 顶栏对齐，并排时底边才是一条线
-                'flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background px-3 sm:px-5',
-                !scan && 'hidden',
-              )}
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <h1 className="font-display truncate text-lg leading-tight sm:text-xl" title={headerTitle}>
-                  {headerTitle}
-                </h1>
-                {scan ? (
-                  <p
-                    className="truncate font-mono text-xs text-muted-foreground"
-                    title={scan.project.root}
-                  >
-                    {scan.project.root}
-                  </p>
-                ) : null}
-              </div>
-            </header>
-            <ScrollArea
-              className="min-h-0 w-full flex-1"
-              // 内边距固定：不随预览开合切换 sm/lg 档，避免顶部空白突变导致整页跳动
-              viewportClassName="px-4 py-4 sm:px-5 sm:py-4"
-            >
-              {boardContent}
-            </ScrollArea>
-          </section>
-
-          {mountedPreview ? (
-            <section
-              className={cn(
-                'flex min-h-0 min-w-0 flex-col overflow-hidden bg-background',
-                // 窄屏浮层
-                !isWide && [
-                  'fixed inset-0 z-30',
-                  'transition-[opacity,transform] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-                  previewVisible
-                    ? 'translate-y-0 opacity-100'
-                    : 'pointer-events-none translate-y-3 opacity-0',
-                ],
-                // 宽屏：可见时 flex-1 吃剩余；关闭态 w-0，不抢空间
-                isWide && [
-                  'transition-[opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-                  previewVisible
-                    ? 'min-w-0 flex-1 opacity-100'
-                    : 'w-0 min-w-0 shrink-0 grow-0 opacity-0',
-                ],
-              )}
-            >
-              {mountedPreview.kind === 'help' ? (
-                <HelpPanel
-                  onClose={() => setHelpOpen(false)}
-                  expanded={previewExpanded}
-                  onToggleExpand={() => setPreviewExpanded((v) => !v)}
-                />
-              ) : (
-                <Reader
-                  projectId={activeId}
-                  item={mountedPreview.file}
-                  ingest={ingest}
-                  canIngest={canIngest}
-                  onClose={() => selectFile(null)}
-                  expanded={previewExpanded}
-                  onToggleExpand={() => setPreviewExpanded((v) => !v)}
-                  pathSet={pathSet}
-                  onOpenPath={openLinkedPath}
-                  onBack={canGoBack ? goBack : undefined}
-                  workspaceAvailable={readerWorkspaceAvailable}
-                  refreshToken={changeToken}
-                  deliveryFocus={deliveryFocus}
-                  onOpenDeaiRule={openDeaiRule}
-                  scan={scan}
-                />
-              )}
-            </section>
-          ) : null}
-        </div>
+      {/*
+        ── 右侧预览区：宽屏始终占剩余宽度，无预览时显示空态；窄屏有预览时它是 fixed 浮层 ──
+        宽窄屏共用同一棵树，只换类名 —— 跨 900px 时 Reader 不重挂载，批注草稿不丢。
+      */}
+      <div
+        key="preview-area"
+        className={cn(
+          'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+          !isWide && !previewActive && 'hidden',
+        )}
+      >
+        {mountedPreview ? previewNode : <PreviewEmpty onOpenHelp={openHelp} />}
       </div>
 
       {settingsFor ? (

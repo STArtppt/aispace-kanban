@@ -99,7 +99,7 @@ export function ShowcaseCard({
   );
 }
 
-/** 两个 tab 的卡片网格用同一套断点 */
+/** 两个 tab 的卡片网格共用一套容器断点：在 28rem 导航栏里按栏宽折列，不按大屏视口硬排三列 */
 export function ShowcaseGrid({ children }: { children: ReactNode }) {
-  return <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{children}</div>;
+  return <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2 @2xl:grid-cols-3">{children}</div>;
 }

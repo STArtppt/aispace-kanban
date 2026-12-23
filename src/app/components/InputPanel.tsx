@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowUpDown, BookOpen, ChevronDown, ChevronRight, Copy, Database, FileOutput, FolderInput, FolderOpen, Key, ListFilter, Loader2, PencilLine, RefreshCw, Star, StarOff, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, BookOpen, ChevronDown, ChevronRight, Copy, Database, FileOutput, FolderInput, FolderOpen, Image, Inbox, Key, ListFilter, Loader2, PencilLine, Plus, RefreshCw, Star, StarOff, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -10,9 +9,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { ExpandableSearch } from '@/components/ExpandableSearch';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AssetGalleryStack } from '@/components/AssetGalleryStack';
 import { ImageLightbox } from '@/components/ImageLightbox';
 import {
@@ -22,12 +20,12 @@ import {
   ListPager,
   Row,
   RowActions,
-  PanelTitle,
-  TruncatedHint,
   writeClipboard,
   type RowAction,
   type RowDragProps,
 } from '@/components/Primitives';
+import { PanelToolbar } from '@/components/PanelToolbar';
+import { ROOT_ACTION_BUTTON, RootActionButton, TreeRootNode } from '@/components/TreeRootNode';
 import { ApiKeyDialog, DatabaseSourceDialog, type EnvConfigKind } from '@/components/EnvConfigDialog';
 import { DirActions, FileTree, ViewModeToggle, readViewMode, type TreeDnd, type ViewMode } from '@/components/FileTree';
 import { RAW_ROOT_KEY, RawOrganizeDialog, type OrganizeMode, type OrganizeTarget } from '@/components/RawOrganizeDialog';
@@ -35,9 +33,11 @@ import { KindIcon, LIST_PAGE_SIZE, useListPage } from '@/components/ConvertedLis
 import { lastIngestAt, ledgerItem } from '@/hooks/useBoardSession';
 import { useFileManagerName, usePathSeparator } from '@/hooks/useFileManager';
 import { useSourceIngestJob, type IngestControl, type SourceIngestControl } from '@/hooks/useIngestJob';
+import { useOpenNodes } from '@/hooks/useOpenNodes';
 import { usePins } from '@/hooks/usePins';
 import {
   api,
+  type AssetGroup,
   type ConvertedItem,
   type DatabaseSource,
   type DatabaseSourceItem,
@@ -146,21 +146,24 @@ function matchRawFilter(item: FileItem, filter: RawFilter): boolean {
   return rawStateOf(item) === filter;
 }
 
-/** 行内标签。原件已改是唯一要人处理的，走 orange；其余中性灰 */
+/** 行内状态：小号纯文字，无胶囊描边；只有「改动」走 orange */
 function RawStateTag({ item }: { item: FileItem }) {
   const state = rawStateOf(item);
   if (!state) return null;
   if (item.stale) {
     return (
-      <Badge variant="outline" className="shrink-0 border-destructive/40 text-destructive" title="原件在转换后改过，产物可能已经不对">
+      <span
+        className="w-[26px] shrink-0 text-right text-xs text-destructive"
+        title="原件在转换后改过，产物可能已经不对"
+      >
         改动
-      </Badge>
+      </span>
     );
   }
   return (
-    <Badge variant="outline" className="shrink-0 text-muted-foreground">
+    <span className="w-[26px] shrink-0 text-right text-xs text-muted-foreground">
       {state === 'converted' ? '已转' : '待转'}
-    </Badge>
+    </span>
   );
 }
 
@@ -200,13 +203,12 @@ function rawDirStates(all: FileItem[]): Map<string, RawDirState> {
 function RawDirStateTag({ state }: { state?: RawDirState }) {
   if (!state) return null;
   return (
-    <Badge
-      variant="outline"
-      className="shrink-0 text-muted-foreground"
+    <span
+      className="shrink-0 text-xs text-muted-foreground"
       title={state === 'partial' ? '目录里有的已转、有的还没转' : undefined}
     >
       {RAW_DIR_STATE_LABEL[state]}
-    </Badge>
+    </span>
   );
 }
 
@@ -253,8 +255,8 @@ function PendingRow({
   dragProps?: RowDragProps;
 }) {
   const thisRowRunning = ingestRunning && ingestingPath === item.path;
-  // 树里目录已经画在上一层了，行内只留文件名；列表里仍显示相对 raw/ 的路径
-  const label = indent === undefined ? pendingLabel(item) : item.name;
+  // 根节点已经表明目录，列表与树里都只留文件名；完整路径进 title
+  const label = item.name;
   // 旧服务进程没有 state：列表里只有待转的，动作照改动前给。运行时 ignored 按待转。
   const state = rawStateOf(item) ?? 'pending';
   const reveal: RowAction = {
@@ -343,21 +345,24 @@ function PendingRow({
             reveal,
           ];
   return (
-    <Row indent={indent} onClick={() => onOpen(item)} active={openPath === item.path} dragProps={dragProps}>
+    <Row
+      indent={indent}
+      title={item.path}
+      onClick={() => onOpen(item)}
+      active={openPath === item.path}
+      dragProps={dragProps}
+      className="py-1.5"
+    >
       <KindIcon item={item} />
-      <span className="flex min-w-0 flex-1 items-center gap-2">
-        <span
-          className="min-w-0 truncate text-sm"
-          title={item.path}
-        >
-          {label}
-        </span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="min-w-0 truncate text-sm">{label}</span>
         {pinned ? (
           <Star className="size-3.5 shrink-0 fill-current text-muted-foreground" />
         ) : null}
       </span>
-      <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
-      {/* 标签放在数字后、动作前：都是两个字，上下对成一列 */}
+      <span className="w-[50px] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+        {formatBytes(item.size)}
+      </span>
       <RawStateTag item={item} />
       <RowActions busy={thisRowRunning} actions={actions} />
     </Row>
@@ -375,15 +380,17 @@ function LedgerRow({ scan, openPath, onOpen }: { scan: Scan; openPath: string; o
     ? `INDEX.md${last ? ` · 资料最后入库 ${formatRelative(last)}` : ''}`
     : '项目概览';
   return (
-    <div className="overflow-hidden rounded-lg border border-border">
-      <Row onClick={() => onOpen(item)} active={openPath === item.path}>
-        <BookOpen className="size-4 text-muted-foreground" />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm">资料台账</span>
-          <span className="truncate text-xs text-muted-foreground">{hint}</span>
-        </span>
-      </Row>
-    </div>
+    <Row
+      title={`${item.path}（资料台账固定在顶部，不参与搜索和筛选）`}
+      onClick={() => onOpen(item)}
+      active={openPath === item.path}
+    >
+      <BookOpen className="size-4 shrink-0 text-muted-foreground" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm">资料台账</span>
+        <span className="truncate text-xs text-muted-foreground">{hint}</span>
+      </span>
+    </Row>
   );
 }
 
@@ -497,15 +504,10 @@ function PendingList({
     ) : null;
   }
 
-  const matchHint = searching ? (
-    <p className="text-xs text-muted-foreground">匹配 {ordered.length} 项</p>
-  ) : null;
-
   // 树形视图不分页：目录折起来就够收敛了，再切页反而找不到东西
   if (viewMode === 'tree') {
     return (
       <div className="flex flex-col gap-2">
-        {matchHint}
         <FileTree
           items={ordered}
           treePathOf={pendingLabel}
@@ -574,8 +576,7 @@ function PendingList({
 
   return (
     <div className="flex flex-col gap-2">
-      {matchHint}
-      <div className="overflow-hidden rounded-lg border border-border">
+      <div className="flex flex-col gap-0.5">
         {pageItems.map((item) => (
           <PendingRow
             key={item.path}
@@ -585,8 +586,8 @@ function PendingList({
             {...rowProps}
           />
         ))}
-        <ListPager page={page} pageSize={LIST_PAGE_SIZE} total={ordered.length} onPageChange={setPage} />
       </div>
+      <ListPager page={page} pageSize={LIST_PAGE_SIZE} total={ordered.length} onPageChange={setPage} />
     </div>
   );
 }
@@ -603,25 +604,40 @@ type SortKey = keyof typeof SORTS;
 const INPUT_SORT_KEY = 'aispace-kanban:converted-sort';
 /** 列表 / 树形是整个「输入资料」视图共用的偏好 */
 const INPUT_VIEW_KEY = 'aispace-kanban:input-view';
-/**
- * 当前停在哪一类资料。转换产物已挪到「产出文档」：记着的是 `converted` 时认不出来，
- * 退回「原始资料」（台账也在那里）。
- */
-const INPUT_TAB_KEY = 'aispace-kanban:input-tab';
+/** 根节点展开状态的新键；旧键只用来给默认展开项，不再写入 */
+const INPUT_OPEN_KEY = 'aispace-kanban:input-open';
+const INPUT_LEGACY_TAB_KEY = 'aispace-kanban:input-tab';
 
-const INPUT_TABS = [
-  { key: 'pending' as const, title: '原始资料' },
-  { key: 'assets' as const, title: '图片资料' },
-  // 数据库源排在已有 tab **之后**，有 input/sources/ 目录才出现（见 showSources）
-  { key: 'sources' as const, title: '数据库源' },
-];
+type InputNodeKey = 'pending' | 'assets' | 'sources';
+// 数据库源排在已有节点之后，有 input/sources/ 目录才出现（见 showSources）
+const INPUT_NODE_KEYS: readonly InputNodeKey[] = ['pending', 'assets', 'sources'];
 
-type InputTab = (typeof INPUT_TABS)[number]['key'];
+function matchQueryText(text: string, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const hay = text.toLowerCase();
+  return q.split(/\s+/).every((part) => hay.includes(part));
+}
 
-const INPUT_TAB_KEYS: readonly string[] = INPUT_TABS.map((tab) => tab.key);
+function matchAssetItem(item: FileItem, query: string): boolean {
+  return matchQueryText([item.title, item.name, item.path].filter(Boolean).join('\n'), query);
+}
 
-function isInputTab(value: string): value is InputTab {
-  return INPUT_TAB_KEYS.includes(value);
+function matchAssetGroup(group: AssetGroup, query: string): boolean {
+  if (!query.trim()) return true;
+  if (matchQueryText([group.title, group.name, group.path].filter(Boolean).join('\n'), query)) {
+    return true;
+  }
+  return group.images.some((image) => matchAssetItem(image, query));
+}
+
+function matchSource(source: DatabaseSource, query: string): boolean {
+  return matchQueryText(
+    [source.key, source.name, source.engine, source.database, source.configPath, ...(source.schemas || [])]
+      .filter(Boolean)
+      .join('\n'),
+    query,
+  );
 }
 
 /**
@@ -642,16 +658,14 @@ function readInputSort(): SortKey {
   return raw === 'name' || raw === 'mtimeAsc' || raw === 'mtimeDesc' ? raw : 'name';
 }
 
-function readInputTab(): InputTab {
-  const raw = localStorage.getItem(INPUT_TAB_KEY) || '';
-  return isInputTab(raw) ? raw : 'pending';
-}
-
-/** 图标选择器：正方形触发器，藏掉默认文案和下拉箭头 */
-const ICON_SELECT_TRIGGER =
-  'size-8 min-h-8 w-8 justify-center gap-0 px-0 py-0 [&_.lucide-chevron-down]:hidden';
-/** 标题栏描边方钮：与排序 / 筛选 SelectTrigger、搜索框同一套 size-8 + shadow-sm */
-const TOOLBAR_ICON_BUTTON = 'size-8 shadow-sm';
+/** 工具行 ghost 图标钮（28×28，无边框无阴影） */
+const TOOLBAR_GHOST_BUTTON = 'size-7 rounded-md text-muted-foreground';
+/** 工具行图标选择器：无边框 ghost，藏掉默认文案和下拉箭头 */
+const TOOLBAR_SELECT_TRIGGER =
+  'size-7 min-h-7 w-7 justify-center gap-0 rounded-md border-0 bg-transparent px-0 py-0 shadow-none hover:bg-accent focus-visible:ring-1 [&_.lucide-chevron-down]:hidden';
+/** 根节点行上的筛选选择器：24×24 ghost */
+const ROOT_SELECT_TRIGGER =
+  'size-6 min-h-6 w-6 justify-center gap-0 rounded-md border-0 bg-transparent px-0 py-0 shadow-none hover:bg-foreground/10 focus-visible:ring-1 [&_.lucide-chevron-down]:hidden';
 
 function IngestControls({
   job,
@@ -718,7 +732,7 @@ function AssetGrid({ items, projectId }: { items: FileItem[]; projectId: string 
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 @sm:grid-cols-3 @2xl:grid-cols-4 @5xl:grid-cols-6">
         {items.map((item) => (
           <button
             key={item.path}
@@ -801,10 +815,7 @@ function ingestibleSources(sources: DatabaseSource[]): DatabaseSource[] {
   return sources.filter((source) => source.state !== 'unreadable' && source.state !== 'orphan');
 }
 
-/**
- * 「刷新 schema」放在「输入列表」标题栏右侧，跟排序 / 搜索同一排。
- * 只有一个可采的源就直接开采；多个源用下拉选出要刷哪一个 —— 采集接口一次只接一个源名。
- */
+/** 「刷新 schema」现在挂在「数据库源」根节点行的专属操作上（单源直刷，多源下拉选源） */
 function SourceRefreshButton({
   sources,
   running,
@@ -825,15 +836,13 @@ function SourceRefreshButton({
 
   if (eligible.length === 1) {
     return (
-      <HeaderIconButton
+      <RootActionButton
         label="刷新 schema"
-        variant="outline"
-        className={TOOLBAR_ICON_BUTTON}
         disabled={running}
         onClick={() => onStart(eligible[0].key)}
       >
         {icon}
-      </HeaderIconButton>
+      </RootActionButton>
     );
   }
 
@@ -843,10 +852,9 @@ function SourceRefreshButton({
         <DropdownMenuTrigger
           disabled={running}
           render={
-            <Button
-              variant="outline"
-              size="icon"
-              className={TOOLBAR_ICON_BUTTON}
+            <button
+              type="button"
+              className={ROOT_ACTION_BUTTON}
               aria-label="刷新 schema"
               disabled={running}
             />
@@ -874,7 +882,7 @@ function SourceRefreshButton({
 /**
  * 「数据库源」tab 的正文：一个源一段，下面挂它的 schema 快照与查询产物。
  *
- * 这里**没有写 SQL 的地方**，刷新入口在标题栏右侧 —— 看板是只读看板，不是 SQL 客户端。
+ * 这里**没有写 SQL 的地方**，刷新入口在「数据库源」根节点行右侧 —— 看板是只读看板，不是 SQL 客户端。
  * 按需查询由 AI 在终端里跑 `python3 scripts/db_ingest.py query …` 发起，
  * 产物写盘后由 SSE 推回来，自己出现在这个清单里。
  */
@@ -882,14 +890,11 @@ function DatabaseSourceList({
   sources,
   openPath,
   onOpen,
-  canIngest,
   control,
 }: {
   sources: DatabaseSource[];
   openPath: string;
   onOpen: (item: FileItem) => void;
-  /** 工作空间里有 scripts/db_ingest.py 才提示点刷新；没有就只显示清单 */
-  canIngest: boolean;
   control: SourceIngestControl;
 }) {
   const runningSource = control.running ? control.job?.source || '' : '';
@@ -906,18 +911,6 @@ function DatabaseSourceList({
 
   return (
     <div className="flex flex-col gap-3">
-      <TruncatedHint
-        text={
-          '数据库不同步到本地，只按需取：schema 快照是 KB 级摘要，查询结果才落成 csv。'
-          + '这些产物不进「转换产物」清单 —— 数据库和文件是两条来源。'
-          + (canIngest
-            ? '点右上角刷新图标重采一次结构；按需查询在终端里跑 python3 scripts/db_ingest.py query。'
-            : '这个工作空间没有 scripts/db_ingest.py，从模板里拷一份过来才能在看板上采集。')
-        }
-      >
-        数据库不同步到本地，只按需取：schema 快照是 KB 级摘要，查询结果才落成 csv。
-      </TruncatedHint>
-
       {control.error ? (
         <Alert variant="destructive">
           <AlertTriangle />
@@ -954,12 +947,12 @@ function DatabaseSourceList({
           source.schemas?.length ? source.schemas.join(' / ') : '',
         ].filter(Boolean).join(' · ');
         return (
-          <section key={source.key} className="flex flex-col gap-1">
+          <section key={source.key} className="flex flex-col gap-0.5">
             <button
               type="button"
               aria-expanded={open}
               onClick={() => toggle(source.key)}
-              className="flex min-w-0 items-center gap-2 rounded-lg border border-border px-3 py-2 text-left transition-colors hover:bg-accent"
+              className="flex min-w-0 items-center gap-2 rounded-md py-[5px] pr-2 pl-[50px] text-left transition-colors hover:bg-accent"
             >
               {open ? (
                 <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1051,15 +1044,21 @@ export function InputPanel({
   // 旧服务进程没有 assetGroups：退回平铺网格
   const galleries = input.assetGroups || [];
   /**
-   * 「数据库源」tab 的唯一判据：服务端给了这个字段（空数组也算）。
-   * 字段缺省 = 没有 input/sources/ 目录，或旧服务进程 —— 不渲染这个 tab。
+   * 「数据库源」节点的唯一判据：服务端给了这个字段（空数组也算）。
+   * 字段缺省 = 没有 input/sources/ 目录，或旧服务进程 —— 不渲染这个节点。
    */
   const showSources = Array.isArray(input.sources);
   const sources = input.sources || [];
   const sourceIngest = useSourceIngestJob(projectId, showSources && input.canIngestSources);
   const [envKind, setEnvKind] = useState<EnvConfigKind | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>(() => readViewMode(INPUT_VIEW_KEY));
-  const [tab, setTab] = useState<InputTab>(readInputTab);
+  const { open: openNodes, replace: replaceOpenNodes } = useOpenNodes<InputNodeKey>({
+    storageKey: INPUT_OPEN_KEY,
+    legacyTabKey: INPUT_LEGACY_TAB_KEY,
+    validKeys: INPUT_NODE_KEYS,
+    fallbackKeys: ['pending'],
+  });
+  const [fallbackClosed, setFallbackClosed] = useState(false);
   const [query, setQuery] = useState('');
   const [rawFilter, setRawFilter] = useState<RawFilter>(readRawFilter);
   const [sortKey, setSortKey] = useState<SortKey>(readInputSort);
@@ -1074,6 +1073,10 @@ export function InputPanel({
     (relPath: string) => absolutePath(scan.project.root, relPath, sep),
     [scan.project.root, sep],
   );
+
+  useEffect(() => {
+    setFallbackClosed(false);
+  }, [projectId, showSources]);
 
   useEffect(() => {
     setQuery('');
@@ -1136,10 +1139,6 @@ export function InputPanel({
   }, [viewMode]);
 
   useEffect(() => {
-    localStorage.setItem(INPUT_TAB_KEY, tab);
-  }, [tab]);
-
-  useEffect(() => {
     localStorage.setItem(INPUT_SORT_KEY, sortKey);
   }, [sortKey]);
 
@@ -1167,262 +1166,295 @@ export function InputPanel({
   const rawItems = withState
     ? input.raw.filter((item) => matchRawFilter(item, activeRawFilter))
     : input.pending;
-  const tabCounts: Record<InputTab, number> = {
-    pending: withState ? input.raw.length : input.pending.length,
-    assets: input.assets.length,
-    sources: sources.length,
+  const rawBaseCount = withState ? input.raw.length : input.pending.length;
+
+  const searching = query.trim().length > 0;
+  const matchedRawCount = rawItems.filter((item) => matchPending(item, query)).length;
+
+  const visibleFlatAssets = searching
+    ? input.assets.filter((item) => matchAssetItem(item, query))
+    : input.assets;
+  const visibleGalleries = searching
+    ? galleries
+        .filter((group) => matchAssetGroup(group, query))
+        .map((group) => {
+          if (matchQueryText([group.title, group.name, group.path].filter(Boolean).join('\n'), query)) {
+            return group;
+          }
+          return { ...group, images: group.images.filter((image) => matchAssetItem(image, query)) };
+        })
+    : galleries;
+  const assetCount = searching
+    ? (galleries.length
+        ? visibleGalleries.reduce((sum, group) => sum + group.images.length, 0)
+        : visibleFlatAssets.length)
+    : input.assets.length;
+  const flatAssetItems = galleries.length ? input.assets : visibleFlatAssets;
+
+  const visibleSources = searching
+    ? sources.filter((source) => matchSource(source, query))
+    : sources;
+  const sourceCount = visibleSources.length;
+
+  const pendingVisible = !searching || matchedRawCount > 0;
+  const assetsVisible = !searching || assetCount > 0;
+  const sourcesVisible = showSources && (!searching || sourceCount > 0);
+  const anyVisible = pendingVisible || assetsVisible || sourcesVisible;
+  // 这个工作空间没有数据库源时，偏好里记着的 sources 先不生效（像旧 tab 一样退回默认展开原始资料）。
+  // 兜底展开不是强制的：点它本身可收起；点别的节点时只增删该节点，不可见键原样保留。
+  const visibleOpenNodes = showSources ? openNodes : openNodes.filter((key) => key !== 'sources');
+  const fallbackActive =
+    !fallbackClosed && !showSources && openNodes.length > 0 && visibleOpenNodes.length === 0;
+  const effectiveOpenNodes = fallbackActive ? (['pending'] as InputNodeKey[]) : visibleOpenNodes;
+  const isNodeOpen = (key: InputNodeKey, visible: boolean, count: number) =>
+    visible && (searching ? count > 0 : effectiveOpenNodes.includes(key));
+  const toggleNode = (key: InputNodeKey) => {
+    if (searching) return;
+    // 兜底展示的「原始资料」不在已存集合里：点它本身只收起兜底，不动持久化的不可见键
+    if (key === 'pending' && fallbackActive && !openNodes.includes('pending')) {
+      setFallbackClosed(true);
+      return;
+    }
+    if (openNodes.includes(key)) {
+      const next = openNodes.filter((item) => item !== key);
+      replaceOpenNodes(next);
+      // 去掉 pending 后只剩当前工作空间不可见的键（如 sources）时，别让兜底把它又展开回来
+      if (key === 'pending' && !showSources) {
+        const nextVisible = next.filter((item) => item !== 'sources');
+        if (next.length > 0 && nextVisible.length === 0) setFallbackClosed(true);
+      }
+    } else {
+      // 当前工作空间不可见的键原样保留，只把用户点的键加进去
+      replaceOpenNodes([...openNodes, key]);
+      if (key === 'pending') setFallbackClosed(false);
+    }
   };
-  const visibleTabs = INPUT_TABS.filter((item) => item.key !== 'sources' || showSources);
-  /**
-   * localStorage 里记着的可能是「数据库源」，而这个工作空间根本没有数据源
-   * （换了工作空间、或者源配置被删了）—— 那时退回默认 tab，不能渲染一个不存在的 tab。
-   * 只改这里显示用的值，不动记着的偏好：源再配回来时还停在数据库源上。
-   */
-  const activeTab: InputTab = tab === 'sources' && !showSources ? 'pending' : tab;
+
+  const pendingOpen = isNodeOpen('pending', pendingVisible, matchedRawCount);
+  const assetsOpen = isNodeOpen('assets', assetsVisible, assetCount);
+  const sourcesOpen = isNodeOpen('sources', sourcesVisible, sourceCount);
+
+  const renderRawFilterAction = () => (
+    <Select
+      value={activeRawFilter}
+      onValueChange={(value) => {
+        if (typeof value === 'string' && isRawFilter(value)) setRawFilter(value);
+      }}
+    >
+      <HeaderTooltip label="按状态筛选">
+        <SelectTrigger className={ROOT_SELECT_TRIGGER} aria-label="按状态筛选原始资料">
+          <ListFilter
+            className={cn(
+              'size-3.5',
+              activeRawFilter === 'all' ? 'text-muted-foreground' : 'text-foreground',
+            )}
+          />
+        </SelectTrigger>
+      </HeaderTooltip>
+      <SelectContent align="end" className="min-w-36 w-max">
+        {(Object.keys(RAW_FILTERS) as RawFilter[]).map((option) => (
+          <SelectItem key={option} value={option}>
+            {RAW_FILTERS[option]}
+            <span className="ml-2 text-xs text-muted-foreground">{rawCounts[option]}</span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+
+  const pendingHint = rawIntroText(input.pending.length, canIngest, withState);
+  const assetsHint =
+    '每份文档抽出的图算一摞，直接放进 input/raw/ 的图归到「未分类」。点开在右侧看缩略图。';
+  const sourcesHint =
+    '数据库不同步到本地，只按需取：schema 快照是 KB 级摘要，查询结果才落成 csv。'
+    + '这些产物不进「转换产物」清单 —— 数据库和文件是两条来源。'
+    + (input.canIngestSources
+      ? '点「数据库源」行右侧的刷新图标重采一次结构；按需查询在终端里跑 python3 scripts/db_ingest.py query。'
+      : '这个工作空间没有 scripts/db_ingest.py，从模板里拷一份过来才能在看板上采集。');
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <section className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-h-8 min-w-0 items-center justify-between gap-3">
-          <div className="min-w-0 shrink">
-            <PanelTitle>输入列表</PanelTitle>
-          </div>
-          {/*
-            视图切换带边框+内边距，实际约 34px，比 min-h-8 / size-8 刷新按钮都高。
-            图片资料、数据库源用不到排序搜索，但仍要占着这排高度，否则标题和 tab 会往上跳。
-            刷新按钮叠在同一格右对齐，不把占位卸掉。
-          */}
-          <div className="grid shrink-0">
-            <div
-              className={cn(
-                'col-start-1 row-start-1 flex items-center gap-2',
-                (activeTab === 'assets' || activeTab === 'sources') && 'invisible pointer-events-none',
-              )}
-              aria-hidden={activeTab === 'assets' || activeTab === 'sources'}
-            >
-              {activeTab === 'pending' ? (
-                <HeaderIconButton
-                  label="添加 API Key"
-                  variant="outline"
-                  className={TOOLBAR_ICON_BUTTON}
-                  onClick={() => setEnvKind('api_key')}
-                >
-                  <Key className="size-3.5 text-muted-foreground" />
-                </HeaderIconButton>
-              ) : null}
-              <ViewModeToggle mode={viewMode} onChange={setViewMode} label="资料清单" />
-              <Select
-                value={sortKey}
-                onValueChange={(value) => {
-                  if (value === 'name' || value === 'mtimeAsc' || value === 'mtimeDesc') {
-                    setSortKey(value);
-                  }
-                }}
-              >
-                <HeaderTooltip label="排序">
-                  <SelectTrigger className={ICON_SELECT_TRIGGER} aria-label="排序输入资料">
-                    <ArrowUpDown
-                      className={cn(
-                        'size-3.5',
-                        sortKey === 'name' ? 'text-muted-foreground' : 'text-foreground',
-                      )}
-                    />
-                  </SelectTrigger>
-                </HeaderTooltip>
-                <SelectContent align="end" className="min-w-36 w-max">
-                  <SelectItem value="name">{SORTS.name}</SelectItem>
-                  <SelectItem value="mtimeAsc">{SORTS.mtimeAsc}</SelectItem>
-                  <SelectItem value="mtimeDesc">{SORTS.mtimeDesc}</SelectItem>
-                </SelectContent>
-              </Select>
-              {activeTab === 'pending' && withState ? (
-                <Select
-                  value={activeRawFilter}
-                  onValueChange={(value) => {
-                    if (typeof value === 'string' && isRawFilter(value)) setRawFilter(value);
-                  }}
-                >
-                  <HeaderTooltip label="按状态筛选">
-                    <SelectTrigger className={ICON_SELECT_TRIGGER} aria-label="按状态筛选原始资料">
-                      <ListFilter
-                        className={cn(
-                          'size-3.5',
-                          activeRawFilter === 'all' ? 'text-muted-foreground' : 'text-foreground',
-                        )}
-                      />
-                    </SelectTrigger>
-                  </HeaderTooltip>
-                  <SelectContent align="end" className="min-w-36 w-max">
-                    {(Object.keys(RAW_FILTERS) as RawFilter[]).map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {RAW_FILTERS[option]}
-                        <span className="ml-2 text-xs text-muted-foreground">{rawCounts[option]}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <ExpandableSearch
-                key={projectId}
-                value={query}
-                onChange={setQuery}
-                expandedClassName="w-[12rem] sm:w-[14rem]"
-                aria-label="搜索输入资料"
-              />
-            </div>
-            {activeTab === 'sources' ? (
-              <div className="col-start-1 row-start-1 flex items-center justify-end gap-2">
-                <HeaderIconButton
-                  label="添加数据库源"
-                  variant="outline"
-                  className={TOOLBAR_ICON_BUTTON}
-                  onClick={() => setEnvKind('database')}
-                >
-                  <Database className="size-3.5 text-muted-foreground" />
-                </HeaderIconButton>
-                {input.canIngestSources ? (
-                  <SourceRefreshButton
-                    sources={sources}
-                    running={sourceIngest.running}
-                    onStart={(key) => void sourceIngest.start(key)}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        {/* 非当前 tab 不挂载：资料多时三个清单一起画会卡，切走就把 DOM 卸掉 */}
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) => {
-            if (isInputTab(value)) setTab(value);
-          }}
-          className="gap-4"
+    <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+      <PanelToolbar query={query} onQueryChange={setQuery} searchLabel="搜索输入资料">
+        <ViewModeToggle mode={viewMode} onChange={setViewMode} label="资料清单" />
+        <HeaderIconButton
+          label="添加 API Key"
+          className={TOOLBAR_GHOST_BUTTON}
+          onClick={() => setEnvKind('api_key')}
         >
-          <TabsList variant="line">
-            {visibleTabs.map(({ key, title }) => (
-              <TabsTrigger key={key} value={key} className="px-2">
-                <span className="truncate">{title}</span>
-                <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                  {tabCounts[key]}
-                </span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-
-          <TabsContent value="pending" className="flex min-w-0 flex-col gap-2">
-            {/* 看板变窄或预览展开时这行会顶破布局，所以单行截断，完整说明进 tooltip */}
-            <TruncatedHint
-              text={rawIntroText(input.pending.length, canIngest, withState)}
-            >
-              {withState
-                ? 'input/raw/ 下的全部原件，行尾标签是处理状态：「待转」的 AI 还读不到。'
-                : input.pending.length
-                  ? '这些文件还没有对应的转换产物，AI 读不到它们的内容。'
-                  : '原始资料放进 input/raw/ 后会出现在这里。'}
-              {canIngest ? (
-                '某一行「更多」里点「转成AI易读」只转那一份，目录行可以「转这一整个目录」（大 PDF 可能要几分钟）。'
-              ) : (
-                <>
-                  在工作空间里跑
-                  <code className="mx-1 rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-                    python3 scripts/ingest.py &lt;文件或目录&gt;
-                  </code>
-                  。
-                </>
-              )}
-            </TruncatedHint>
-            {canIngest ? (
-              <IngestControls
-                job={ingest.job}
-                running={ingest.running}
-                error={ingest.error}
-                onDismissError={ingest.dismissError}
-              />
-            ) : null}
-            <LedgerRow scan={scan} openPath={openPath} onOpen={onOpen} />
-            {rawItems.length ? (
-              <PendingList
-                items={rawItems}
-                allItems={withState ? input.raw : []}
-                converted={input.converted}
-                viewMode={viewMode}
-                query={query}
-                sortKey={sortKey}
-                projectId={projectId}
-                absPath={absPath}
-                openPath={openPath}
-                onOpen={onOpen}
-                canIngest={canIngest}
-                ingestRunning={ingest.running}
-                ingestingPath={ingest.job?.path || ''}
-                onIngest={(filePath) => void ingest.start(filePath)}
-                rawDirs={input.rawDirs || []}
-                organizeBlocked={organizeBlocked}
-                canDrag={viewMode === 'tree' && activeRawFilter === 'all' && !query.trim() && !organizeBlocked}
-                onOrganize={(target, mode, destKey) => setOrganizing({ target, mode, destKey })}
-              />
-            ) : query.trim() ? (
-              <EmptyState title="没有匹配的原始资料" hint="试试更短的关键词，或清空搜索" />
-            ) : activeRawFilter !== 'all' ? (
-              <EmptyState title={`没有「${RAW_FILTERS[activeRawFilter]}」的原始资料`} hint="右上角筛选切回「全部」" />
-            ) : (
-              <EmptyState title={withState ? '还没有原始资料' : '暂无待转换文件'} />
-            )}
-          </TabsContent>
-
-          <TabsContent value="assets" className="flex flex-col gap-3">
-            {input.assets.length ? (
-              <>
-                {galleries.length ? (
-                  <p className="text-xs text-muted-foreground">
-                    每份文档抽出的图算一摞，直接放进 input/raw/ 的图归到「未分类」。点开在右侧看缩略图。
-                  </p>
-                ) : null}
-                {galleries.length ? (
-                  <AssetGalleryStack
-                    groups={galleries}
-                    projectId={projectId}
-                    openPath={openPath}
-                    onOpen={onOpen}
-                  />
-                ) : (
-                  <AssetGrid items={input.assets} projectId={projectId} />
+          <Key className="size-4" />
+        </HeaderIconButton>
+        <Select
+          value={sortKey}
+          onValueChange={(value) => {
+            if (value === 'name' || value === 'mtimeAsc' || value === 'mtimeDesc') {
+              setSortKey(value);
+            }
+          }}
+        >
+          <HeaderTooltip label="排序">
+            <SelectTrigger className={TOOLBAR_SELECT_TRIGGER} aria-label="排序输入资料">
+              <ArrowUpDown
+                className={cn(
+                  'size-4',
+                  sortKey === 'name' ? 'text-muted-foreground' : 'text-foreground',
                 )}
-              </>
-            ) : (
-              <EmptyState title="还没有图片资料" hint="转换文档时抽出的图，或直接放进 input/raw/ 的图片，会出现在这里" />
-            )}
-          </TabsContent>
+              />
+            </SelectTrigger>
+          </HeaderTooltip>
+          <SelectContent align="end" className="min-w-36 w-max">
+            <SelectItem value="name">{SORTS.name}</SelectItem>
+            <SelectItem value="mtimeAsc">{SORTS.mtimeAsc}</SelectItem>
+            <SelectItem value="mtimeDesc">{SORTS.mtimeDesc}</SelectItem>
+          </SelectContent>
+        </Select>
+      </PanelToolbar>
 
-          {showSources ? (
-            <TabsContent value="sources">
-              {sources.length ? (
-                <DatabaseSourceList
-                  sources={sources}
-                  openPath={openPath}
-                  onOpen={onOpen}
-                  canIngest={Boolean(input.canIngestSources)}
-                  control={sourceIngest}
-                />
-              ) : (
-                <div className="flex flex-col gap-3">
-                  <EmptyState
-                    title="还没有数据源"
-                    hint="点右上角的数据库图标，填连接信息后复制 prompt 给当前 Agent。"
+      <ScrollArea className="min-h-0 w-full flex-1" viewportClassName="px-3 pt-2 pb-3">
+        <div className="@container flex min-w-0 flex-col gap-1">
+          {searching && !anyVisible ? (
+            <EmptyState title="没有匹配的输入资料" hint="试试更短的关键词，或清空搜索" />
+          ) : (
+            <>
+              {pendingVisible ? (
+                <section className="flex min-w-0 flex-col">
+                  <TreeRootNode
+                    label="原始资料"
+                    icon={Inbox}
+                    count={searching ? matchedRawCount : rawBaseCount}
+                    open={pendingOpen}
+                    onToggle={() => toggleNode('pending')}
+                    hint={pendingHint}
+                    actions={withState && activeRawFilter === 'all' ? renderRawFilterAction() : undefined}
+                    pinnedAction={withState && activeRawFilter !== 'all' ? renderRawFilterAction() : undefined}
                   />
-                  <div className="flex justify-center">
-                    <Button variant="outline" size="sm" onClick={() => setEnvKind('database')}>
-                      添加数据库源
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </TabsContent>
-          ) : null}
-        </Tabs>
-      </section>
+                  {pendingOpen ? (
+                    <div className="flex min-w-0 flex-col gap-1.5 pt-0.5">
+                      {canIngest ? (
+                        <div className="pl-[50px]">
+                          <IngestControls
+                            job={ingest.job}
+                            running={ingest.running}
+                            error={ingest.error}
+                            onDismissError={ingest.dismissError}
+                          />
+                        </div>
+                      ) : null}
+                      <LedgerRow scan={scan} openPath={openPath} onOpen={onOpen} />
+                      {rawItems.length ? (
+                        <PendingList
+                          items={rawItems}
+                          allItems={withState ? input.raw : []}
+                          converted={input.converted}
+                          viewMode={viewMode}
+                          query={query}
+                          sortKey={sortKey}
+                          projectId={projectId}
+                          absPath={absPath}
+                          openPath={openPath}
+                          onOpen={onOpen}
+                          canIngest={canIngest}
+                          ingestRunning={ingest.running}
+                          ingestingPath={ingest.job?.path || ''}
+                          onIngest={(filePath) => void ingest.start(filePath)}
+                          rawDirs={input.rawDirs || []}
+                          organizeBlocked={organizeBlocked}
+                          canDrag={viewMode === 'tree' && activeRawFilter === 'all' && !query.trim() && !organizeBlocked}
+                          onOrganize={(target, mode, destKey) => setOrganizing({ target, mode, destKey })}
+                        />
+                      ) : searching ? null : activeRawFilter !== 'all' ? (
+                        <EmptyState
+                          title={`没有「${RAW_FILTERS[activeRawFilter]}」的原始资料`}
+                          hint="点「原始资料」行右侧的筛选图标切回「全部」"
+                        />
+                      ) : (
+                        <EmptyState title={withState ? '还没有原始资料' : '暂无待转换文件'} />
+                      )}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {assetsVisible ? (
+                <section className="flex min-w-0 flex-col">
+                  <TreeRootNode
+                    label="图片资料"
+                    icon={Image}
+                    count={searching ? assetCount : input.assets.length}
+                    open={assetsOpen}
+                    onToggle={() => toggleNode('assets')}
+                    hint={assetsHint}
+                  />
+                  {assetsOpen ? (
+                    flatAssetItems.length || visibleGalleries.length ? (
+                      <div className="flex flex-col gap-2 pt-1 pl-[50px]">
+                        {galleries.length ? (
+                          <AssetGalleryStack
+                            groups={visibleGalleries}
+                            projectId={projectId}
+                            openPath={openPath}
+                            onOpen={onOpen}
+                          />
+                        ) : (
+                          <AssetGrid items={flatAssetItems} projectId={projectId} />
+                        )}
+                      </div>
+                    ) : searching ? null : (
+                      <EmptyState
+                        title="还没有图片资料"
+                        hint="转换文档时抽出的图，或直接放进 input/raw/ 的图片，会出现在这里"
+                      />
+                    )
+                  ) : null}
+                </section>
+              ) : null}
+
+              {sourcesVisible ? (
+                <section className="flex min-w-0 flex-col">
+                  <TreeRootNode
+                    label="数据库源"
+                    icon={Database}
+                    count={sourceCount}
+                    open={sourcesOpen}
+                    onToggle={() => toggleNode('sources')}
+                    hint={sourcesHint}
+                    actions={
+                      <>
+                        <RootActionButton label="添加数据库源" onClick={() => setEnvKind('database')}>
+                          <Plus className="size-3.5" />
+                        </RootActionButton>
+                        {input.canIngestSources ? (
+                          <SourceRefreshButton
+                            sources={sources}
+                            running={sourceIngest.running}
+                            onStart={(key) => void sourceIngest.start(key)}
+                          />
+                        ) : null}
+                      </>
+                    }
+                  />
+                  {sourcesOpen ? (
+                    sourceCount ? (
+                      <div className="flex flex-col gap-2 pt-1">
+                        <DatabaseSourceList
+                          sources={visibleSources}
+                          openPath={openPath}
+                          onOpen={onOpen}
+                          control={sourceIngest}
+                        />
+                      </div>
+                    ) : searching ? null : (
+                      <EmptyState
+                        title="还没有数据源"
+                        hint="点「数据库源」行右侧的加号，填连接信息后复制 prompt 给当前 Agent。"
+                      />
+                    )
+                  ) : null}
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+      </ScrollArea>
 
       <RawOrganizeDialog
         projectId={projectId}

@@ -49,11 +49,11 @@ function ModeButton({
         className={cn(
           'flex size-7 items-center justify-center rounded-md transition-colors',
           active
-            ? 'bg-muted text-foreground'
+            ? 'bg-accent text-foreground'
             : 'text-muted-foreground hover:bg-accent hover:text-foreground',
         )}
       >
-        <Icon className="size-3.5" />
+        <Icon className="size-4" />
       </button>
     </HeaderTooltip>
   );
@@ -73,11 +73,7 @@ export function ViewModeToggle({
   label: string;
 }) {
   return (
-    <div
-      role="group"
-      aria-label={`${label}显示方式`}
-      className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-input bg-background p-0.5 shadow-sm"
-    >
+    <div role="group" aria-label={`${label}显示方式`} className="inline-flex shrink-0 items-center">
       <ModeButton
         icon={List}
         active={mode === 'list'}
@@ -347,7 +343,7 @@ export function FileTree<T>({
     return rows;
   };
 
-  const tree = <div className="overflow-hidden rounded-lg border border-border">{renderLevel(root, 0)}</div>;
+  const tree = <div className="flex min-w-0 flex-col gap-0.5">{renderLevel(root, 0)}</div>;
   // 不拖放的清单（产出、转换产物）结构与原来一模一样
   if (!dnd) return tree;
   return (

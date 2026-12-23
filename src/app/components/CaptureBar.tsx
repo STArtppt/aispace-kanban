@@ -108,7 +108,8 @@ export function CaptureBar({
             <div
               className={cn(
                 'relative h-8 transition-[width] duration-200 ease-out',
-                expanded ? 'w-[14rem] sm:w-[22rem]' : 'w-8',
+                // 展开宽度按容器断点：窄栏里不按视口硬撑 22rem，否则会把这一排顶出去
+                expanded ? 'w-[11rem] @4xl:w-[22rem]' : 'w-8',
               )}
             >
               <Input

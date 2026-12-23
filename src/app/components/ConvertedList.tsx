@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AppWindow, CodeXml, Copy, CopyPlus, FileText, Image, PencilLine, RefreshCw, Star, StarOff, Table } from 'lucide-react';
 import { EmptyState, ListPager, Row, RowActions, writeClipboard } from '@/components/Primitives';
 import { DirActions, FileTree, type ViewMode } from '@/components/FileTree';
@@ -7,6 +7,7 @@ import { useFileManagerName } from '@/hooks/useFileManager';
 import { usePins } from '@/hooks/usePins';
 import type { ConvertedItem, FileItem, Scan } from '@/lib/api';
 import { markdownLink } from '@/lib/format';
+import { cn } from '@/lib/utils';
 
 /**
  * 转换产物清单。原来是「输入资料」的一个页签，产物搬到 `output/converted/` 后挪到「产出文档」下，
@@ -46,7 +47,7 @@ export function matchConverted(item: ConvertedItem, query: string): boolean {
  */
 function referenceLabel(item: ConvertedItem, hasOutputs: boolean): string {
   if (!hasOutputs || !item.referencedBy) return '';
-  return item.referencedBy.length ? ` · 被 ${item.referencedBy.length} 篇产出引用` : ' · 还没有产出引用它';
+  return item.referencedBy.length ? `被 ${item.referencedBy.length} 篇产出引用` : '还没有产出引用它';
 }
 
 /** 没记来源的产物在树里的落脚处 */
@@ -124,31 +125,47 @@ function ConvertedRow({
   // 原件动过才给「重新转换」：原件已不在（missing）重转不了，没动过也没必要重跑一遍。
   // ingest.py 按 sha256 幂等，对着原件再跑一次就会重出这份产物。
   const canReconvert = canIngest && item.sourceState === 'stale' && Boolean(item.source);
+  // 副行只留元信息，完整路径进 title
+  const metaParts: ReactNode[] = [];
+  if (item.reader === 'html') metaParts.push('HTML 原型');
+  if (item.sheets?.length) metaParts.push(`${item.sheets.length} 张表`);
+  if (item.sqlitePath) metaParts.push('可 SQL 检索');
+  if (item.extractedImages) metaParts.push(`${item.extractedImages} 张图`);
+  // 转完删原件是正当用法，所以只如实标一句，不上 orange、不催人处理
+  if (item.sourceState === 'missing') metaParts.push('原件已不在');
+  // 原件动过则产物可能已经不对，这是真要人重转一次的 —— 唯一上 orange 的一处
+  if (item.sourceState === 'stale') {
+    metaParts.push(<span className="text-destructive">原件转换后动过</span>);
+  }
+  const refLabel = referenceLabel(item, hasOutputs);
+  if (refLabel) metaParts.push(refLabel);
+  const meta = metaParts.length ? metaParts : null;
   return (
-    <Row indent={indent} onClick={() => onOpen(item)} active={openPath === item.path}>
+    <Row
+      indent={indent}
+      title={item.path}
+      onClick={() => onOpen(item)}
+      active={openPath === item.path}
+      className={cn(!meta && 'py-1.5')}
+    >
       <KindIcon item={item} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span className="truncate text-sm">{item.title || item.name}</span>
           {pinned ? (
             <Star className="size-3.5 shrink-0 fill-current text-muted-foreground" />
           ) : null}
         </div>
-        {/* 产物自身的相对路径：单文件产物到文件，目录型产物到目录 */}
-        <span className="truncate text-xs text-muted-foreground" title={item.path}>
-          {item.path}
-          {item.reader === 'html' ? ' · HTML 原型' : ''}
-          {item.sheets?.length ? ` · ${item.sheets.length} 张表` : ''}
-          {item.sqlitePath ? ' · 可 SQL 检索' : ''}
-          {item.extractedImages ? ` · ${item.extractedImages} 张图` : ''}
-          {/* 转完删原件是正当用法，所以只如实标一句，不上 orange、不催人处理 */}
-          {item.sourceState === 'missing' ? ' · 原件已不在' : ''}
-          {/* 原件动过则产物可能已经不对，这是真要人重转一次的 —— 唯一上 orange 的一处 */}
-          {item.sourceState === 'stale' ? (
-            <span className="text-destructive"> · 原件转换后动过</span>
-          ) : null}
-          {referenceLabel(item, hasOutputs)}
-        </span>
+        {meta ? (
+          <span className="truncate text-xs text-muted-foreground">
+            {meta.map((part, index) => (
+              <span key={index}>
+                {index > 0 ? ' · ' : null}
+                {part}
+              </span>
+            ))}
+          </span>
+        ) : null}
       </div>
       <RowActions
         busy={ingestRunning && ingestingPath === item.source}
@@ -352,17 +369,12 @@ export function ConvertedList({
   return (
     <div className="flex flex-col gap-2">
       {staleCount ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="pl-[50px] pr-2 text-xs text-muted-foreground">
           有 <span className="text-destructive">{staleCount} 份原件在转换后动过</span>
-          ，产物可能已经不对。右上角筛选可以只看这些；「输入资料 → 原始资料」里它们标着「改动」。
+          ，产物可能已经不对。「转换产物」行右侧的筛选可以只看这些；「输入资料 → 原始资料」里它们标着「改动」。
           {canIngest
             ? '行内「更多」点「重新转换」只重转那一份；「原始资料」里标着「改动」的那一行也可以重新转换。'
             : '在工作空间里重跑 python3 scripts/ingest.py <文件或目录>，只有动过的会重转。'}
-        </p>
-      ) : null}
-      {searching ? (
-        <p className="text-xs text-muted-foreground">
-          {filtered.length ? `匹配 ${filtered.length} 项` : '没有匹配的转换产物'}
         </p>
       ) : null}
       {filtered.length && viewMode === 'tree' ? (
@@ -403,7 +415,7 @@ export function ConvertedList({
           )}
         />
       ) : filtered.length ? (
-        <div className="overflow-hidden rounded-lg border border-border">
+        <div className="flex flex-col gap-0.5">
           {pageItems.map((item) => (
             <ConvertedRow
               key={item.path}
